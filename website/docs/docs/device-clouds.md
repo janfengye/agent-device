@@ -50,6 +50,20 @@ agent-device disconnect --session quickstart
 
 Each session costs the provider's list price per minute, with no markup. Prepaid balance. [See pricing](https://agent-device.dev/router). For every `connect cloud` option and failure reason, see [Rent a cloud device](/docs/commands#rent-a-cloud-device).
 
+### Check a session’s cost
+
+Run `agent-device disconnect --session <name>` to stop the session and see its Device Router cost. Save the cloud session ID from the output. If the amount is provisional, check it again after the displayed deadline with the same account and cloud endpoint.
+
+```sh
+agent-device connection cost <cloud-session-id> --json
+```
+
+Both commands return the receipt in `data.charge` with `--json`. Use `data.cloudSessionId` for later reads, including sessions that ended at their deadline. To add charges, use `BigInt(charge.usdMicros)` for each settled amount. Use `usd` for display. A pending charge has no amount yet.
+
+If a stop is pending, disconnect waits up to two minutes. If the cost remains unresolved, the command exits normally with `released: false` and keeps the connection. Retry disconnect to finish cleanup. If the provider refuses the stop, follow the error message.
+
+Device Router shows waived amounts separately. It charges $0 for device pools and for sessions with your own provider key. Your provider bills key usage separately.
+
 ### Metro hot reload
 
 Metro hot reload runs through the `metro-tunnel` capability:
