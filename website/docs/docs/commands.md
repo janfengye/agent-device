@@ -132,8 +132,15 @@ agent-device close --session demo
 ```
 
 Each instance keeps its packages and data under `~/.apksim/run`. Use letters, digits, underscores,
-dots and hyphens in its name. Start with a letter, digit or underscore. Numeric-only suffixes select ADB TCP ports. Discovery hides APKSim ADB endpoints and refuses direct selection of those endpoints. Discovery requires the
-explicit serial. `boot` prepares the package store. The simulator has no home screen and starts
+dots and hyphens in its name. Start with a letter, digit or underscore. Numeric-only suffixes select ADB TCP ports. Discovery hides APKSim ADB endpoints and refuses direct selection of those endpoints.
+`devices` lists your instances, running and stopped, after the ADB devices.
+Each line shows the `--serial` value to use.
+An instance counts as booted when it answers `ping`.
+Without ADB, `devices` still lists your instances. A daemon policy that names devices lists only the instances it names. If ADB fails, `devices` without `--platform` still lists them, and with `--debug` the request record names the failure (`android_adb_inventory_failed`). `devices --platform android` reports the ADB failure.
+HTTP, TCP and leased requests do not see them.
+No command selects an instance without its serial, and `--device` does not match its name.
+If your own script picks the first booted Android device from the list, skip Android rows with `kind: "simulator"`, because their apps run on your computer.
+`boot` prepares the package store. The simulator has no home screen and starts
 its process at `open`. Plain `close` stops the process this daemon launched. If the daemon
 has exited and left an orphaned instance, use `daemon stop --clean` to quit its owned instances. For manual recovery, run `ANDROID_CLI_APKSIM=1 android apksim -- ctl demo quit`
 with your instance name.
@@ -146,7 +153,7 @@ for a built-in profile.
 To start the app with intent extras, give each word in its own `--launch-args`. APKSim reads
 `--es KEY VALUE` for a string, `--ez KEY true|false` for a boolean and `--ei KEY INT32` for an
 integer. `open` returns `INVALID_ARGS` for an extra with a missing key or value, or with a value
-of the wrong type. Other extra types and deep links return `UNSUPPORTED_OPERATION`.
+of the wrong type. Other extra types return `UNSUPPORTED_OPERATION`.
 
 ```bash
 agent-device open dev.example --platform android --serial apksim:demo --session demo \
@@ -154,13 +161,43 @@ agent-device open dev.example --platform android --serial apksim:demo --session 
   --launch-args=--ez --launch-args=onboarded --launch-args=true
 ```
 
+Use `open <package> <url>` to open a link. After the app is open, `open <url>` is enough.
+A running app receives the link without a restart. If the app is not running, the link starts it.
+Agent Device opens the link only in that app, never in a browser on your Mac.
+If the app has no activity for the link, `open` fails with reason `android_apksim_link_not_opened`.
+Intent extras cannot be combined with a link, and `open` returns `INVALID_ARGS` for them.
+APKSim does not verify App Link domains, so a link that opens here can still open a browser on a device.
+`open` can return before a running app shows the linked screen. Use `wait` for something on that screen.
+
 Snapshots include virtual views published by APKSim. Use `press`, `longpress`, `swipe`, `scroll`, `fill`,
 `type`, `back`, `keyboard status`, `keyboard dismiss`, and `keyboard enter` through the control socket.
 Status reports whether the active editor requests the keyboard. Dismiss moves focus with Tab
 up to twice. If an editor still requests the keyboard, dismiss returns `UNSUPPORTED_OPERATION` with reason `keyboard_dismiss_unavailable`.
 Use `orientation`
-with a fixed rotation. Device features such as fingerprint simulation and screen recording
+with a fixed rotation.
+Use `settings appearance light|dark|toggle` to change the color mode.
+The command waits up to two seconds for the app to redraw.
+If the app is still redrawing then, the command succeeds with the message `The app has not finished redrawing.`
+Take a snapshot after it to check the screen.
+The mode returns to the default whenever the app process restarts: after `close`, `open --relaunch`, or `open` with `--launch-args` or `--activity`.
+An app that sets its own theme ignores it.
+Other settings return `UNSUPPORTED_OPERATION`. Device features such as fingerprint simulation and screen recording
 return `UNSUPPORTED_OPERATION`.
+
+Use `logs start` after `open` to save the app's log.
+The file starts with the lines the running app already wrote.
+The stream attaches again when you relaunch the app.
+Agent Device leaves out the two simulator log tags, `droidsim-ctl` and `droidsim-ime`, that repeat the text you type.
+The app can still log that text itself.
+`network dump` is not available on apksim.
+
+After the app crashes, commands fail with reason `android_apksim_app_crashed`.
+The hint and `details.crashReportPath` name the crash report, and `logs doctor` shows the same path.
+Later commands name only the crash of the app that the last successful `open` started.
+If an `open` fails because the app crashed, only that `open` names the report.
+The report holds stack traces and the last log lines, which can include text you typed.
+If `logs start` ran before the crash, `logs read` also shows the stack trace of a Java crash.
+Run `open <package>` to start the app again.
 
 Device claims and the daemon:
 
@@ -220,7 +257,7 @@ Open apps and links:
 Open an app, deep link or URL, save replays.
 
 ```bash
-agent-device open [appOrUrl] [url] [--activity <component>] [--launch-console <path>] [--launch-args <arg>] [--test-ime] [--no-test-ime] [--save-script [path]] [--force, --overwrite] [--no-record] [--relaunch] [--no-snapshot] [--timeout <ms>] [--wait <ms>] [--surface app|frontmost-app|desktop|menubar] [--metro-host <host>] [--metro-port <port>] [--bundle-url <url>] [--launch-url <url>] [--os <version|range>] [--image-tag <tag>] [--device-mode <slim|full>] [--device-baseline <name>] [--device-needs <feature,...>] [--physical]
+agent-device open [appOrUrl] [url] [--activity <component>] [--launch-console <path>] [--launch-args <arg>] [--test-ime] [--no-test-ime] [--save-script [path]] [--force, --overwrite] [--no-record] [--relaunch] [--no-snapshot] [--timeout <ms>] [--wait <ms>] [--surface app|frontmost-app|desktop|menubar] [--metro-host <host>] [--metro-port <port>] [--bundle-url <url>] [--no-metro-reverse] [--launch-url <url>] [--os <version|range>] [--image-tag <tag>] [--device-mode <slim|full>] [--device-baseline <name>] [--device-needs <feature,...>] [--physical]
 ```
 
 Aliases: `launch`, `relaunch`.
@@ -236,7 +273,8 @@ Aliases: `launch`, `relaunch`.
 | `--physical` | Proxy lease: ask the backend for a physical device instead of a simulator or emulator; refused without such a backend |
 | `--surface app\|frontmost-app\|desktop\|menubar` | macOS session surface for open (defaults to app) |
 | `--metro-host <host>` | Session-scoped Metro/debug host hint |
-| `--metro-port <port>` | Session-scoped Metro/debug port hint; on an emulator/simulator the host defaults to the loopback alias, physical devices still need --metro-host |
+| `--metro-port <port>` | Metro port. On open with a local daemon, a port alone verifies this project and forwards localhost on Android ADB and Limrun iOS until close or disconnect |
+| `--no-metro-reverse` | open: verify this project on localhost and use your existing route without creating a forward |
 | `--bundle-url <url>` | Session-scoped bundle URL hint |
 | `--launch-url <url>` | Session-scoped deep link / launch URL hint |
 | `--test-ime` | open/test/replay: activate the headless Android test IME for deterministic Unicode text entry (default on for emulators; opt-in on real devices; on test/replay it applies to the sessions the flow opens) |
@@ -287,6 +325,7 @@ Exact behavior: `agent-device help close`.
 - `open --wait <ms>` waits for a device that another session holds. A claim held by another workspace is not waited for: `open` returns the recovery command at once. `install` and `reinstall` never wait.
 - If an app on an iOS simulator shows an empty accessibility tree after an earlier XCTest session, run `open <app> --relaunch`, which prints a fresh snapshot.
 - On iOS simulators, `open` marks the keyboard's swipe-typing introduction and multilingual keyboard tip as shown before it launches the app, so neither sheet covers the keyboard on the first text entry. A failed write is logged and does not stop the launch.
+- From the project directory, run `agent-device open com.example.app --metro-port 8085`. The client checks the local server’s `/status` and `X-React-Native-Project-Root`. Android USB devices, emulators and Limrun Android use ADB reverse. Limrun iOS uses one destination tunnel without inspection. The app connects to `localhost:8085`. A detected Expo development client receives a launch URL. Bare React Native apps receive the server setting. A successful forward adds `data.metroForwardedPort` to JSON output. Use `--no-metro-reverse` to keep local verification and manage routing yourself. An explicit `--metro-host` or `--bundle-url` bypasses automatic forwarding.
 - Android React Native: `open --relaunch` needs an installed package name, not an APK path. For Metro-served JS changes, run `metro reload` instead.
 - `--metro-host`, `--metro-port`, `--bundle-url`, and `--launch-url` apply to the app that `open` opens. A later `open` without these flags applies them again only when it opens the same app. It opens another app, such as a system app, without them. An `open` that passes these flags for another app also removes the earlier hints from the app an earlier `open` applied them to.
 - An `open` that launches a stopped Android emulator and then fails without publishing a session stops that emulator, so no unowned emulator is left running: a later `close` never learns the failed `open` booted it. The stop itself takes at most 3 seconds after the failure. The failed open's own error stays the reported error and carries `error.details.failedOpenEmulatorCleanup`: `stopped`, `kept_running` with `failedOpenEmulatorCleanupReason` (`daemon-policy-denied` when [daemon policy](/docs/remote-proxy#restrict-what-clients-can-do) denies `device-shutdown`, `device-in-use` when another session or claim took the booted device, or is in the middle of taking it, `no-process-identity` when the launch's start time could not be read), or `not_confirmed`. An emulator that was already running is never stopped. While the emulator is still booting, the failure's reason decides instead and no `failedOpenEmulatorCleanup` is reported: a boot that ran out its `--timeout` leaves the emulator booting, as above, a canceled boot stops the process it launched, and any other failure before the emulator is ready, such as a boot probe that failed inside the budget or device discovery that went wrong, stops that process because it launched it. An `open` whose boot fails while another session or claim already holds that emulator, or whose answer cannot be reached, stops nothing: a second `open` that bound to the booting serial is using it, and ownership is recorded under that serial, so `android_emulator_launch_ownership_unanswered` records the unanswered case. A boot that failed before discovery named the emulator's serial has nothing to ask about and stops the process it launched. A boot failure on a daemon whose policy denies `device-shutdown` leaves that process running too. The rest of that boot-time rule belongs to booting itself, so `boot` and app deployment follow it the same way; only `open` asks who holds the emulator.
@@ -671,6 +710,7 @@ agent-device capabilities --session checkout --json
 ```
 
 - `devices` lists available targets after `--platform` and [isolation scopes](#device-isolation-scopes). Each device shows `model` and `osVersion` when the platform reports them. These fields describe a device and are not selectors.
+- For Android emulators, the daemon policy's `devices.allow` matches the ADB serial (for example, `emulator-5554`) while running and the Android Virtual Device (AVD) name (for example, `Pixel_7`) while stopped. If the policy lists only the AVD name, the running emulator is omitted.
 - `open --json` and `session list --json` report the attached device the same way, so a CI job can record the OS a run used. A cloud provider can grant a different OS than you asked for.
 - `capabilities --json` lists the commands the target supports in `availableCommands`. Use it instead of keeping your own platform support table. On Android, `targetReadiness.press: "bounded-geometry"` means ref and selector presses already wait for moving targets, so a test harness needs no fixed delay before a tap.
 
@@ -1567,7 +1607,7 @@ agent-device replay <path> | replay export <file.ad> [--out <path>]
 | --- | --- |
 | `--force, --overwrite` | Overwrite an existing --save-script target instead of refusing |
 | `--metro-host <host>` | Session-scoped Metro/debug host hint |
-| `--metro-port <port>` | Session-scoped Metro/debug port hint; on an emulator/simulator the host defaults to the loopback alias, physical devices still need --metro-host |
+| `--metro-port <port>` | Metro port. On open with a local daemon, a port alone verifies this project and forwards localhost on Android ADB and Limrun iOS until close or disconnect |
 | `--bundle-url <url>` | Session-scoped bundle URL hint |
 | `--test-ime` | open/test/replay: activate the headless Android test IME for deterministic Unicode text entry (default on for emulators; opt-in on real devices; on test/replay it applies to the sessions the flow opens) |
 | `--no-test-ime` | open/test/replay: keep the real Android keyboard even on emulators (opt out of the headless test IME; on test/replay it applies to the sessions the flow opens) |
@@ -1596,7 +1636,7 @@ agent-device test <path-or-glob>...
 | Option | What it does |
 | --- | --- |
 | `--metro-host <host>` | Session-scoped Metro/debug host hint |
-| `--metro-port <port>` | Session-scoped Metro/debug port hint; on an emulator/simulator the host defaults to the loopback alias, physical devices still need --metro-host |
+| `--metro-port <port>` | Metro port. On open with a local daemon, a port alone verifies this project and forwards localhost on Android ADB and Limrun iOS until close or disconnect |
 | `--bundle-url <url>` | Session-scoped bundle URL hint |
 | `--test-ime` | open/test/replay: activate the headless Android test IME for deterministic Unicode text entry (default on for emulators; opt-in on real devices; on test/replay it applies to the sessions the flow opens) |
 | `--no-test-ime` | open/test/replay: keep the real Android keyboard even on emulators (opt out of the headless test IME; on test/replay it applies to the sessions the flow opens) |
@@ -2374,7 +2414,7 @@ agent-device metro reload [--metro-host <host>] [--metro-port <port>] [--bundle-
 | Option | What it does |
 | --- | --- |
 | `--metro-host <host>` | Session-scoped Metro/debug host hint |
-| `--metro-port <port>` | Session-scoped Metro/debug port hint; on an emulator/simulator the host defaults to the loopback alias, physical devices still need --metro-host |
+| `--metro-port <port>` | Metro port. On open with a local daemon, a port alone verifies this project and forwards localhost on Android ADB and Limrun iOS until close or disconnect |
 | `--probe-timeout-ms <ms>` | metro prepare: timeout for /status and proxy bridge calls; metro reload: timeout for the reload request |
 | `--bundle-url <url>` | Session-scoped bundle URL hint |
 
@@ -2389,6 +2429,7 @@ agent-device metro reload --bundle-url "http://localhost:8081/index.bundle?platf
 ```
 
 - `metro reload` asks connected React Native dev builds to reload JavaScript without restarting the native process, like pressing `r` in the Metro terminal.
+- Before publishing a public or proxy address, `metro prepare` checks that the server reports a running packager and a project root matching `--project-root` (defaulting to the current directory), its parent or a child. For a local server on Android ADB or Limrun iOS, use `open <app> --metro-port 8085`.
 - Without flags, it reloads the dev server the session bound through `metro prepare` or `open`'s Metro hints. When no session bound one, and the daemon that answered `open` reported the session's device as one of its own local devices, it next uses the dev-server address the app itself stored (an iOS simulator only) when a dev server there serves this project, then a local dev server whose reported project root is this directory or a parent or child of it. Run it from the project's own directory, or pass `--metro-port`, because a local search matches the working directory. If neither local lookup resolves, it fails with `details.reason: 'metro_dev_server_unresolved'`; a provider device, a device inherited from an earlier request, or an app-less session retains the existing `localhost:8081` default. A reused session name never reloads a previous project's server.
 - Use `open <app> --relaunch` instead when the app is not connected to Metro, the reload fails, or the native process must restart. See `agent-device help metro` for the binding rules.
 
@@ -2764,7 +2805,7 @@ agent-device open com.apple.Preferences
 agent-device disconnect
 ```
 
-Use `--vendor <id>` to select a vendor. Without `--platform`, `connect cloud` reads the catalog after sign-in, within the connect budget, and uses the vendor's platform when exactly one of its platforms is one `connect cloud` can book (`ios` or `android`). Otherwise it fails and lists the bookable platforms the vendor offers, or says it offers none and points to `connect cloud list`. Use `--max-minutes <minutes>` to request a duration. The JSON output includes the rental deadline. Pass `--show-viewer` to open the live viewer in your browser.
+Use `--vendor <id>` to select a vendor. Without `--platform`, `connect cloud` reads the catalog after sign-in, within the connect budget, and uses the vendor's platform when exactly one of its platforms is one `connect cloud` can book (`ios` or `android`). Otherwise it fails and lists the bookable platforms the vendor offers, or says it offers none and points to `connect cloud list`. Use `--max-minutes <minutes>` to request a duration of at least 5 minutes. The cloud service refuses a shorter duration, and the CLI reports `INVALID_ARGS` with `details.reason` `invalid_request` and `details.field` `maxMinutes`. The JSON output includes the rental deadline. Pass `--show-viewer` to open the live viewer in your browser.
 
 Use `--max-usd <decimal>` to cap what the session can charge, for example `--max-usd 0.50`. Pass a positive amount in USD with at most six decimal places. The flag is CLI-only: a project config file cannot set it. The capped request uses a separate endpoint, and a server without that endpoint fails with `budget_cap_unsupported` before it starts a device. The CLI never retries without the cap. A cap can shorten the session below `--max-minutes`.
 
@@ -2937,7 +2978,7 @@ agent-device connect [cloud] list [--platform ios|android] [--form <form>] [--de
 | `--force, --overwrite` | Replace an active connection |
 | `--no-login` | Connect: fail instead of starting implicit cloud login |
 | `--vendor <id>` | Connect cloud: choose a device vendor |
-| `--max-minutes <minutes>` | Connect cloud: request a maximum session duration in minutes |
+| `--max-minutes <minutes>` | Connect cloud: request a maximum session duration in minutes; the cloud service requires at least 5 |
 | `--max-usd <decimal>` | Connect cloud: cap the charge for this session in USD, for example 0.50 |
 | `--app-url <url>` | Connect cloud: preload an app from an HTTPS archive |
 | `--needs <capability,...>` | Connect cloud: require each of these comma-separated capabilities |

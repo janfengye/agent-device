@@ -273,6 +273,12 @@ When lease release cannot be confirmed, `error.details.releaseStatus` is `unknow
 | `APP_LOG_CURSOR_EXPIRED` | The cursor names a position that `logs clear` or rotation removed. `details.earliestCursor` is the oldest position still readable. |
 | `simulator-log-stream-launch-timeout` | The simulator log stream did not start in time. |
 
+### `metro`
+
+| Reason | Meaning |
+| --- | --- |
+| `metro_project_unverified` | A service answered without proving it serves the requested project. |
+
 ### `network`
 
 | Reason | Meaning |
@@ -289,6 +295,7 @@ When lease release cannot be confirmed, `error.details.releaseStatus` is `unknow
 | `claim-lost-during-open` | The device lost the claim this open was made with; close the session and open the device again. |
 | `runtime-hints-operation-missing` | Runtime hints were requested, but the device runtime admitted no operation to apply or clear them. |
 | `android_port_reverse_rebind_refused` | The endpoint already has a device mapping, which a `--no-rebind` reverse never replaces. |
+| `android_apksim_link_not_opened` | APKSim did not open the link in the app. The app may declare no activity for that link. |
 | `invalid-android-activity-component` | The `--activity` value is not an Android component name. |
 | `android-launch-not-foreground` | The app the helper launched never reached the foreground before the launch budget ran out. |
 | `android-app-close-timeout` | A stop fence ended before the app left the foreground or its killed processes exited. |
@@ -300,6 +307,8 @@ When lease release cannot be confirmed, `error.details.releaseStatus` is `unknow
 | `invalid-harmony-ability-name` | --activity is not an ability name the module.json5 format can carry. |
 | `launch-arg-not-a-plain-word` | A HarmonyOS --launch-args entry is not a nonempty plain word of letters, digits, and _@%+=:,./-. |
 | `open-not-foreground` | The launch was refused (a locked screen) or the poll answered without the app. |
+| `metro_unreachable` | A local port was requested but no dev server answered. |
+| `metro_project_unverified` | A service answered without proving it serves the requested project. |
 | `android_test_ime_recovery_fence_failed` | The recovery records that keep the IME switch safe could not be persisted, so the switch stays unsafe. |
 
 ### `orientation`
@@ -631,6 +640,7 @@ These reasons can come from more than one command.
 | --- | --- |
 | `android_apksim_control_unavailable` | The named APKSim instance has no available app control socket. |
 | `android_apksim_command_rejected` | APKSim answered a control command with an error. The text is withheld, as it can hold app text. |
+| `android_apksim_app_crashed` | The app crashed on APKSim. `details.crashReportPath` names the report, which can hold typed text. |
 
 ### Android helper install
 
