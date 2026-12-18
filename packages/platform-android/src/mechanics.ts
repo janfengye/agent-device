@@ -48,6 +48,7 @@ export {
   resolveAndroidTextInjector,
   resolveAndroidTouchProvider,
   resolveScopedAndroidAdbBackgroundTransport,
+  resolveScopedAndroidAdbExecutor,
   runAdbExecOut,
   runAdbShell,
   runAndroidHostAdb,
@@ -252,6 +253,7 @@ export {
   type AndroidFramePerfSample,
 } from './perf-frame.ts';
 export type {
+  AndroidNativePerfOptions,
   AndroidNativePerfStartResult,
   AndroidNativePerfStopResult,
 } from './perf-native-types.ts';
@@ -400,6 +402,13 @@ export async function createAndroidAppDeploymentOperations(
 ) {
   const { createAndroidAppDeploymentOperations: bind } = await import('./deployment/runtime.ts');
   return bind(params);
+}
+
+export async function createLeaseAndroidAppLogRuntime(
+  ...params: Parameters<typeof import('./logs/runtime.ts').createLeaseAndroidAppLogRuntime>
+) {
+  const { createLeaseAndroidAppLogRuntime: create } = await import('./logs/runtime.ts');
+  return create(...params);
 }
 
 export async function createAndroidPerfOperations(

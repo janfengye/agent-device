@@ -40,12 +40,6 @@ import type { AdcSession } from './runtime.ts';
 const available = { available: true } as const;
 const unsupported = unavailableFact(PLATFORM_RUNTIME_REASONS.unsupportedProviderMode.reason);
 const unavailable = createFullyUnavailablePlatformRuntimeFacts(unsupported);
-// A native capture stops and cleans up in later requests, and after a daemon restart, outside
-// the request that holds this lease's ADB connection.
-const nativeCaptureUnavailable = unavailableFact(
-  PLATFORM_RUNTIME_REASONS.unsupportedProviderMode.reason,
-  'Simpleperf and Perfetto captures are unavailable on ADC devices.',
-);
 const locationCoordinatesUnavailable = unavailableFact(
   PLATFORM_RUNTIME_REASONS.unsupportedDeviceKind.reason,
   'ADC devices are physical. Use an Android emulator to set location coordinates.',
@@ -54,16 +48,15 @@ const permissionOtherAppUnavailable = unavailableFact(
   PLATFORM_RUNTIME_REASONS.unsupportedProviderMode.reason,
   'ADC changes permissions only for the session app. Open the app first, and name no other app.',
 );
-const profileReportUnavailable = unavailableFact(
-  PLATFORM_RUNTIME_REASONS.unsupportedProviderMode.reason,
-  'Simpleperf profile reports are unavailable on ADC devices, which record no profiles.',
-);
 
 export async function createPlatformOwner(
   owner: RuntimeOwnerRef,
   runtime: ProviderDeviceRuntime,
   host: PlatformRuntimeHost,
-  android: Pick<ProviderAndroidHost, 'getForegroundApp' | 'bindDeployment' | 'bindPerformance'>,
+  android: Pick<
+    ProviderAndroidHost,
+    'getForegroundApp' | 'bindDeployment' | 'bindPerformance' | 'bindAppLogs'
+  >,
   sessionFor: (device: DeviceInfo) => AdcSession,
 ): Promise<PlatformRuntimeOwner> {
   const [providerAndroidInteractionFacts, clipboardSupport] = await Promise.all([
@@ -114,9 +107,14 @@ export async function createPlatformOwner(
           frames: available,
           memorySample: available,
           memorySnapshot: available,
-          nativeCapture: nativeCaptureUnavailable,
-          profileReport: profileReportUnavailable,
+          nativeCapture: available,
+          profileReport: available,
         }),
+        appLogInspect: available,
+        appLogDoctor: available,
+        appLogStart: available,
+        appLogReattach: available,
+        appLogCleanup: available,
         captureSnapshot: available,
         captureSnapshotWithoutActiveApp: available,
         captureScreenshot: available,
@@ -184,6 +182,14 @@ export async function createPlatformOwner(
       // Binding reads no host state; the perf host is read when a perf operation runs.
       const performance = async () =>
         await android.bindPerformance(device, adb, host.perf.android, owner);
+      let bound: ReturnType<typeof android.bindAppLogs> | undefined;
+      const appLogs = () =>
+        (bound ??= android
+          .bindAppLogs(adb, host, owner, { device, intent, scope })
+          .catch((error: unknown) => {
+            bound = undefined;
+            throw error;
+          }));
       const lifecycle = bindDirectApplicationLifecycle({
         binding,
         owner: 'ADC',
@@ -223,6 +229,18 @@ export async function createPlatformOwner(
           perfMemorySample: async (input) => await (await performance()).perfMemorySample(input),
           perfMemorySnapshot: async (input) =>
             await (await performance()).perfMemorySnapshot(input),
+          perfNativeCaptureStart: async (input) =>
+            await (await performance()).perfNativeCaptureStart(input),
+          perfNativeCaptureReattach: async (input) =>
+            await (await performance()).perfNativeCaptureReattach(input),
+          perfNativeCaptureCleanup: async (input) =>
+            await (await performance()).perfNativeCaptureCleanup(input),
+          perfProfileReport: async (input) => await (await performance()).perfProfileReport(input),
+          appLogInspect: async () => await (await appLogs()).appLogInspect(),
+          appLogDoctor: async (input) => await (await appLogs()).appLogDoctor(input),
+          appLogStart: async (input) => await (await appLogs()).appLogStart(input),
+          appLogReattach: async (input) => await (await appLogs()).appLogReattach(input),
+          appLogCleanup: async (input) => await (await appLogs()).appLogCleanup(input),
           ensureReady: async () => device,
           bootTarget: async () => device,
           shutdownTarget: async ({ releaseLease }) => {

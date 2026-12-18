@@ -19,6 +19,15 @@ const lease: DeviceLease = {
   heartbeatAt: 1,
 };
 const url = 'wss://adc.test/v2/leases/a0000000-0000-4000-8000-000000000001/adb';
+const PERF_OPERATIONS = [
+  'perfFrames',
+  'perfMemorySample',
+  'perfMemorySnapshot',
+  'perfNativeCaptureStart',
+  'perfNativeCaptureReattach',
+  'perfNativeCaptureCleanup',
+  'perfProfileReport',
+] as const;
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.resetAllMocks();
@@ -47,6 +56,7 @@ it('attaches an Android TV and closes only its local tunnel', async () => {
       getForegroundApp: vi.fn(),
       bindDeployment: vi.fn(),
       bindPerformance: vi.fn(),
+      bindAppLogs: vi.fn(),
     },
   );
   expect(platformModule.owner.provider).toBe('adc');
@@ -108,6 +118,7 @@ it.each([
       getForegroundApp: vi.fn().mockResolvedValue({ appId: 'com.example.foreground' }),
       bindDeployment: vi.fn(),
       bindPerformance: vi.fn(),
+      bindAppLogs: vi.fn(),
     };
     const { runtime, platformModule } = createRegistration(config, {}, android);
     try {
@@ -212,6 +223,7 @@ it('releases a direct ADC booking when its tunnel fails', async () => {
       getForegroundApp: vi.fn(),
       bindDeployment: vi.fn(),
       bindPerformance: vi.fn(),
+      bindAppLogs: vi.fn(),
     },
   );
   expect(platformModule.owner.provider).toBe('adc');
@@ -259,6 +271,7 @@ it('reserves one broker device before dialing and frees it when the endpoint clo
     getForegroundApp: vi.fn(),
     bindDeployment: vi.fn(),
     bindPerformance: vi.fn(),
+    bindAppLogs: vi.fn(),
   };
   const { runtime } = createRegistration(config, {}, host);
   const first = runtime.leaseLifecycle.allocate!(lease);
@@ -302,6 +315,7 @@ it('keeps an ambiguous create pending and recovers its confirmed ADC booking aft
     getForegroundApp: vi.fn(),
     bindDeployment: vi.fn(),
     bindPerformance: vi.fn(),
+    bindAppLogs: vi.fn(),
   };
   const { runtime } = createRegistration(config, {}, host);
   const beforeCreate = vi.fn();
@@ -343,6 +357,7 @@ it.each([402, 429])(
       getForegroundApp: vi.fn(),
       bindDeployment: vi.fn(),
       bindPerformance: vi.fn(),
+      bindAppLogs: vi.fn(),
     };
     const { runtime } = createRegistration(config, {}, host);
     await expect(runtime.leaseLifecycle.allocate!(lease)).rejects.toMatchObject({
@@ -353,7 +368,7 @@ it.each([402, 429])(
   },
 );
 
-it('reads frames, memory and heap snapshots through the lease ADB and refuses native captures', async () => {
+it('binds every perf operation to the lease ADB', async () => {
   const exec = vi.fn();
   const provider = vi.spyOn(adbModule, 'createAdbProvider').mockReturnValue({ exec });
   vi.mocked(connectAdb).mockResolvedValueOnce({
@@ -362,16 +377,15 @@ it('reads frames, memory and heap snapshots through the lease ADB and refuses na
     closed: new AbortController().signal,
     close: async () => {},
   });
-  const perfFrames = vi.fn().mockResolvedValue({ metric: { available: true } });
-  const perfMemorySample = vi.fn().mockResolvedValue({ metric: { available: true } });
-  const perfMemorySnapshot = vi.fn().mockResolvedValue({ artifact: { available: true } });
+  const perf = Object.fromEntries(
+    PERF_OPERATIONS.map((name) => [name, vi.fn().mockResolvedValue({ name })]),
+  );
   const android = {
     createLeaseInteractor: vi.fn(),
     getForegroundApp: vi.fn(),
     bindDeployment: vi.fn(),
-    bindPerformance: vi
-      .fn()
-      .mockResolvedValue({ perfFrames, perfMemorySample, perfMemorySnapshot }),
+    bindPerformance: vi.fn().mockResolvedValue(perf),
+    bindAppLogs: vi.fn(),
   };
   const config = credentials({
     ADC_LEASE_TOKEN: 'lease',
@@ -389,19 +403,9 @@ it('reads frames, memory and heap snapshots through the lease ADB and refuses na
     const host = { perf: perfHost } as unknown as PlatformRuntimeHost;
     const owner = await platformModule.loadRuntime(host);
     const facts = await owner.inspectFacts(device, ['perfFrames']);
-    expect(facts.operations.perfFrames.available).toBe(true);
-    expect(facts.operations.perfMemorySample.available).toBe(true);
-    expect(facts.operations.perfMemorySnapshot.available).toBe(true);
-    expect(facts.operations.perfNativeCaptureStart).toEqual({
-      available: false,
-      reason: 'unsupported-provider-mode',
-      hint: 'Simpleperf and Perfetto captures are unavailable on ADC devices.',
-    });
-    expect(facts.operations.perfProfileReport).toEqual({
-      available: false,
-      reason: 'unsupported-provider-mode',
-      hint: 'Simpleperf profile reports are unavailable on ADC devices, which record no profiles.',
-    });
+    for (const name of PERF_OPERATIONS) {
+      expect(facts.operations[name]).toEqual({ available: true });
+    }
     const scope = {
       signal: new AbortController().signal,
       diagnostics: { emit: vi.fn() },
@@ -409,22 +413,133 @@ it('reads frames, memory and heap snapshots through the lease ADB and refuses na
     };
     const binding = await owner.bind({ device, intent: { kind: 'ordinary' }, scope });
     expect(android.bindPerformance).not.toHaveBeenCalled();
-    expect(binding.operations.perfNativeCaptureStart).toBeUndefined();
-    const input = { appId: 'com.example.app' };
-    await expect(binding.operations.perfFrames?.(input)).resolves.toEqual({
-      metric: { available: true },
-    });
-    await binding.operations.perfMemorySample?.(input);
-    const snapshot = { ...input, artifactsDir: '/artifacts' };
-    await binding.operations.perfMemorySnapshot?.(snapshot);
-    expect(perfFrames).toHaveBeenCalledWith(input);
-    expect(perfMemorySample).toHaveBeenCalledWith(input);
-    expect(perfMemorySnapshot).toHaveBeenCalledWith(snapshot);
+    for (const name of PERF_OPERATIONS) {
+      const input = { input: name };
+      const operation = binding.operations[name] as (value: unknown) => Promise<unknown>;
+      await expect(operation(input)).resolves.toEqual({ name });
+      expect(perf[name]).toHaveBeenCalledWith(input);
+    }
     const [boundDevice, adb, androidPerfHost, boundOwner] = android.bindPerformance.mock.calls[0]!;
     expect(boundDevice).toBe(device);
     expect(adb.exec).toBe(exec);
     expect(androidPerfHost).toBe(perfHost.android);
     expect(boundOwner).toBe(owner.owner);
+  } finally {
+    provider.mockRestore();
+    await runtime.leaseLifecycle.release!(lease);
+  }
+});
+
+const APP_LOG_OPERATIONS = [
+  'appLogInspect',
+  'appLogDoctor',
+  'appLogStart',
+  'appLogReattach',
+  'appLogCleanup',
+] as const;
+
+it('binds app logs to the lease ADB and keeps screen recording refused', async () => {
+  const exec = vi.fn();
+  const provider = vi.spyOn(adbModule, 'createAdbProvider').mockReturnValue({ exec });
+  vi.mocked(connectAdb).mockResolvedValueOnce({
+    serial: 'localfilesystem:/test-device',
+    socketSpec: 'localfilesystem:/test-server',
+    closed: new AbortController().signal,
+    close: async () => {},
+  });
+  const appLogs = Object.fromEntries(
+    APP_LOG_OPERATIONS.map((name) => [name, vi.fn().mockResolvedValue({ name })]),
+  );
+  const android = {
+    createLeaseInteractor: vi.fn(),
+    getForegroundApp: vi.fn(),
+    bindDeployment: vi.fn(),
+    bindPerformance: vi.fn(),
+    bindAppLogs: vi.fn().mockResolvedValue(appLogs),
+  };
+  const config = credentials({
+    ADC_LEASE_TOKEN: 'lease',
+    ADC_ADB_WEBSOCKET_URL: url,
+    ADC_API_URL: 'https://adc.test',
+  });
+  const { runtime, platformModule } = createRegistration(config, {}, android);
+  try {
+    await runtime.leaseLifecycle.allocate!(lease, { flags: { target: 'mobile' } });
+    const [device] =
+      (await runtime.deviceInventoryProvider({ leaseProvider: 'adc', leaseId: lease.leaseId })) ??
+      [];
+    if (!device) throw new Error('Expected the leased device.');
+    const host = {} as PlatformRuntimeHost;
+    const owner = await platformModule.loadRuntime(host);
+    const facts = await owner.inspectFacts(device, ['appLogStart']);
+    for (const name of APP_LOG_OPERATIONS) {
+      expect(facts.operations[name]).toEqual({ available: true });
+    }
+    expect(facts.operations.screenRecordingStart).toEqual({
+      available: false,
+      reason: 'unsupported-provider-mode',
+    });
+    const scope = {
+      signal: new AbortController().signal,
+      diagnostics: { emit: vi.fn() },
+      progress: { report: vi.fn() },
+    };
+    const intent = { kind: 'ordinary' } as const;
+    const binding = await owner.bind({ device, intent, scope });
+    expect(android.bindAppLogs).not.toHaveBeenCalled();
+    expect(binding.operations.screenRecordingStart).toBeUndefined();
+    for (const name of APP_LOG_OPERATIONS) {
+      const input = { input: name };
+      const operation = binding.operations[name] as (value: unknown) => Promise<unknown>;
+      await expect(operation(input)).resolves.toEqual({ name });
+      expect(appLogs[name]).toHaveBeenCalledWith(...(name === 'appLogInspect' ? [] : [input]));
+    }
+    expect(android.bindAppLogs).toHaveBeenCalledOnce();
+    const [adb, boundHost, boundOwner, request] = android.bindAppLogs.mock.calls[0]!;
+    expect(adb.exec).toBe(exec);
+    expect(boundHost).toBe(host);
+    expect(boundOwner).toBe(owner.owner);
+    expect(request).toEqual({ device, intent, scope });
+  } finally {
+    provider.mockRestore();
+    await runtime.leaseLifecycle.release!(lease);
+  }
+});
+
+it('refuses lease ADB calls with a typed closed-connection reason once the tunnel ends', async () => {
+  const provider = vi.spyOn(adbModule, 'createAdbProvider').mockReturnValue({ exec: vi.fn() });
+  const closed = new AbortController();
+  vi.mocked(connectAdb).mockResolvedValueOnce({
+    serial: 'localfilesystem:/test-device',
+    socketSpec: 'localfilesystem:/test-server',
+    closed: closed.signal,
+    close: async () => {},
+  });
+  const config = credentials({
+    ADC_LEASE_TOKEN: 'lease',
+    ADC_ADB_WEBSOCKET_URL: url,
+    ADC_API_URL: 'https://adc.test',
+  });
+  const android = {
+    createLeaseInteractor: vi.fn(),
+    getForegroundApp: vi.fn(),
+    bindDeployment: vi.fn(),
+    bindPerformance: vi.fn(),
+    bindAppLogs: vi.fn(),
+  };
+  const { runtime } = createRegistration(config, {}, android);
+  try {
+    await runtime.leaseLifecycle.allocate!(lease, { flags: { target: 'mobile' } });
+    const socket = provider.mock.calls[0]![1];
+    expect(socket()).toBe('localfilesystem:/test-server');
+    closed.abort();
+    await vi.waitFor(() => expect(() => socket()).toThrow());
+    expect(() => socket()).toThrow(
+      expect.objectContaining({
+        code: 'DEVICE_NOT_FOUND',
+        details: { reason: 'lease-connection-closed' },
+      }),
+    );
   } finally {
     provider.mockRestore();
     await runtime.leaseLifecycle.release!(lease);

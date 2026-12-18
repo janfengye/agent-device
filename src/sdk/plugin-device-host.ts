@@ -12,7 +12,11 @@ import type {
 import type { AppsFilter } from '@agent-device/contracts/device';
 import type { Interactor } from '@agent-device/contracts/interactor-types';
 import type { PlatformRuntimeHost } from '@agent-device/contracts/platform-runtime-operations';
-import type { RuntimeOwnerRef } from '@agent-device/contracts/platform-runtime';
+import type {
+  DeviceBindingRequest,
+  RuntimeOwnerRef,
+} from '@agent-device/contracts/platform-runtime';
+import type { AppLogRuntimeOperations } from '@agent-device/contracts/app-log-runtime';
 import type { DeviceInfo } from '@agent-device/kernel/device';
 import type { AppError } from '@agent-device/kernel/errors';
 import type { ProviderPluginHost } from '@agent-device/plugins/host';
@@ -69,12 +73,26 @@ export type ProviderAndroidHost = Readonly<{
     forward: StartMetroForward;
     prepare(input: OpenApplicationInput): Promise<OpenApplicationInput>;
   };
+  /**
+   * The Android perf operations for one leased device. Native captures keep this lease's executor
+   * for their stop and cleanup, which run in later requests.
+   */
   bindPerformance(
     device: DeviceInfo,
     adb: AndroidAdbProvider,
     host: AndroidPerfHost,
     owner: RuntimeOwnerRef,
-  ): Promise<Pick<AndroidPerfOperations, 'perfFrames' | 'perfMemorySample' | 'perfMemorySnapshot'>>;
+  ): Promise<AndroidPerfOperations>;
+  /**
+   * App logs for one leased device. The stream keeps this lease's executor for its later PID
+   * lookups, stop and cleanup, and never reaches host adb.
+   */
+  bindAppLogs(
+    adb: AndroidAdbProvider,
+    host: PlatformRuntimeHost,
+    owner: RuntimeOwnerRef,
+    request: DeviceBindingRequest,
+  ): Promise<AppLogRuntimeOperations>;
   bindDeployment(
     device: DeviceInfo,
     adb: AndroidAdbProvider,
