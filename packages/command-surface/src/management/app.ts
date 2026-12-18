@@ -1,5 +1,5 @@
 import { PUBLIC_COMMANDS } from '@agent-device/command-registry/catalog';
-import type { AppCloseOptions, AppOpenOptions } from '@agent-device/contracts/client';
+import type { AppCloseOptions } from '@agent-device/contracts/client';
 import { SESSION_SURFACES } from '@agent-device/contracts/session';
 import type { CommandSchemaOverride } from '@agent-device/command-registry/command-schema';
 import { assertResolvedAppsFilter } from '@agent-device/contracts/device';
@@ -95,7 +95,7 @@ const openCommandMetadata = defineFieldCommandMetadata(
 
 const closeCommandMetadata = defineFieldCommandMetadata(
   'close',
-  "Close the named app, or close the active session app when app is omitted. A session app that a first snapshot attached to, because it was already on screen, keeps running on a plain close. Naming that app still closes it, and after a successful open of it a plain close closes it again. When this session's open booted a local simulator or emulator, close stops it too, leaving the device as the session found it; a device that was already running keeps running. For an Apple simulator, the proof that open booted it is that open's own boot step performed the boot; when something else booted it first, plain close leaves the simulator running and warns with boot-owner-unverified. When the emulator process its own open launched is gone or cannot be verified, plain close leaves the emulator running and warns. Pass shutdown to explicitly stop a local simulator or emulator regardless of boot ownership. A daemon whose policy denies device-shutdown skips the implicit stop on plain close, which succeeds with a warning that the local device stays running. Explicit close with shutdown fails with UNAUTHORIZED and details.reason DAEMON_POLICY_DENIED. Android ADB close fails with android-app-close-timeout if the app stays foreground past 2s or a killed process does not exit within 10s; a new process that Android starts afterwards does not fail it. For foreground timeouts, JSON details include foregroundObservations and initialProcessCount; the android_close_foreground_fence request diagnostic retains the last five probe results and timings, including when a probe throws. It fails with android-process-probe-unavailable when adb pidof cannot list the app processes; if that happens before the force-stop, the app keeps running. Plain close can still end a local Android session and release its claim if adb returns a valid device list that omits the session’s serial, even if the list is empty. If close cannot confirm its remaining cleanup on a session that holds a device claim, the session and its claim stay. A repeated close retries cleanup with the same options, except that save-script must be omitted after publication.",
+  "Close the named app, or close the active session app when app is omitted. A session app that a first snapshot attached to, because it was already on screen, keeps running on a plain close. Naming that app still closes it, and after a successful open of it a plain close closes it again. When this session's open booted a local simulator or emulator, close stops it too, leaving the device as the session found it; a device that was already running keeps running. For an Apple simulator, the proof that open booted it is that open's own boot step performed the boot; when something else booted it first, plain close leaves the simulator running and warns with boot-owner-unverified. When the emulator process its own open launched is gone or cannot be verified, plain close leaves the emulator running and warns. Pass shutdown to explicitly stop a local simulator or emulator regardless of boot ownership. A daemon whose policy denies device-shutdown skips the implicit stop on plain close, which succeeds with a warning that the local device stays running. Explicit close with shutdown fails with UNAUTHORIZED and details.reason DAEMON_POLICY_DENIED. After am force-stop on Android ADB, close checks that the app has left the foreground before and after waiting for the stopped processes to exit. Each of these three waits has its own 10s limit. If a wait expires, close fails with android-app-close-timeout. A new background process that Android starts afterwards does not fail it. For foreground timeouts, JSON details include foregroundObservations and initialProcessCount; the android_close_foreground_fence request diagnostic retains the last five probe results and timings, including when a probe throws. It fails with android-process-probe-unavailable when adb pidof cannot list the app processes; if that happens before the force-stop, the app keeps running. Plain close can still end a local Android session and release its claim if adb returns a valid device list that omits the session’s serial, even if the list is empty. If close cannot confirm its remaining cleanup on a session that holds a device claim, the session and its claim stay. A repeated close retries cleanup with the same options, except that save-script must be omitted after publication.",
   {
     app: stringField('Optional app to close.'),
     shutdown: booleanField(
@@ -109,18 +109,6 @@ const closeCommandMetadata = defineFieldCommandMetadata(
     ),
   },
 );
-
-// The flat metro hint flags fold into the `runtime` object open already accepts.
-function toAppOpenOptions(
-  input: AppOpenOptions & {
-    metroHost?: string;
-    metroPort?: number;
-    bundleUrl?: string;
-    launchUrl?: string;
-  },
-): AppOpenOptions {
-  return withCommandRuntimeHints(input);
-}
 
 const appsCliSchema = {
   allowedFlags: ['appsFilter'],
@@ -233,7 +221,7 @@ export const openCommandFacet = defineCommandFacet({
       "metroHost, metroPort, and bundleUrl choose the app's Metro server and save its address for later reloads. launchUrl selects the app's launch URL and does not select the reload server. A later open without hints applies them again only when it opens the same app; it opens another app without them. An open that passes hints for another app also removes the earlier hints from the app an earlier open applied them to. A fresh open without Metro hints clears an older same-name binding; close also clears it.",
   },
   metadata: openCommandMetadata,
-  run: (client, input) => client.apps.open(toAppOpenOptions(input)),
+  run: (client, input) => client.apps.open(withCommandRuntimeHints(input)),
   cliSchema: openCliSchema,
   cliReader: openCliReader,
   daemonWriter: openDaemonWriter,

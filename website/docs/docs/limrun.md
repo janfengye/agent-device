@@ -129,7 +129,7 @@ agent-device disconnect
 
 Use a selector from your app's snapshot in place of `Continue`.
 
-On Android, agent-device connects to Limrun over an ADB tunnel. Snapshots use the Android snapshot helper, local installs use HTTP delta sync, and port reverse runs over ADB, including the usual reverse setup for a local Metro server.
+On Android, agent-device connects to Limrun over an ADB tunnel. Snapshots use the Android snapshot helper, local installs use HTTP delta sync, and port reverse runs over ADB, including the usual reverse setup for a local Metro server. `push` sends the same broadcast as on a local emulator, with the same payload format.
 
 ## Use an iOS simulator
 
@@ -206,6 +206,17 @@ unavailable through the Limrun provider.
 
 Android `get text` also uses the shared live text reader when the selected element supports it.
 
+## Read iOS memory data
+
+On an open iOS session, read the app's memory:
+
+```bash
+agent-device perf memory sample --json
+agent-device perf memory snapshot --kind memory-report --out ./memory-report.txt
+```
+
+A memory sample waits up to five seconds for the next live sample of the session app. It reports the physical footprint and its peak in bytes, the figures Xcode's memory gauge shows. Footprint is not resident memory, so do not compare it with a local simulator sample. A memory report is a text file with the simulator's `leaks`, `heap -s`, and `vmmap --summary` output for the app process. The app must be running, and only apps you installed can be inspected. One report or stack sample runs at a time on an instance. Frame statistics, memgraph files, CPU profiles, and native traces remain unavailable on Limrun iOS.
+
 ## Read iOS app logs
 
 After opening your app, use `logs start` to collect its stdout, stderr, and matching simulator logs. Use `open <app> --launch-console <path>` to capture its initial launch output. Runner logs contain the test results Limrun provides, but native XCTest stdout is unavailable.
@@ -216,9 +227,9 @@ On plaintext attachments, app console logs remain available and simulator logs m
 
 ## Change simulator settings
 
-On iOS, `settings` supports `appearance`, `permission`, `location`, `wifi`, `airplane`, `faceid`, `touchid`, `text-size`, and `clear-app-state`, with the same arguments as a local simulator. You can also read the current text size.
+On iOS, `settings` supports `appearance`, `permission`, `location`, `wifi`, `airplane`, `faceid`, `touchid`, `text-size`, `locale`, and `clear-app-state`, with the same arguments as a local simulator. You can also read the current text size. A new locale applies to an app after you run `open <app> --relaunch`.
 
-Wi-Fi and airplane settings change the status-bar appearance; they do not disconnect the simulator. `clear-app-state` stops your app and removes its data. Use `open` when you are ready to launch it again. `reset-keychain`, `mobile-data`, `locale`, and `timezone` are unavailable on Limrun iOS. On Android, `settings mobile-data on|off`, `settings locale <locale-id|reset>`, and `settings timezone <iana-zone|reset>` work as on a local device. Fold commands are unavailable on Limrun.
+Wi-Fi and airplane settings change the status-bar appearance; they do not disconnect the simulator. `clear-app-state` stops your app and removes its data. Use `open` when you are ready to launch it again. `reset-keychain`, `mobile-data`, and `timezone` are unavailable on Limrun iOS. On Android, `settings mobile-data on|off`, `settings locale <locale-id|reset>`, and `settings timezone <iana-zone|reset>` work as on a local device. Fold commands are unavailable on Limrun.
 
 To drive Limrun only through MCP, see [Use a provider only through MCP](/docs/device-clouds#use-a-provider-only-through-mcp). For Limrun, `artifacts` lists the network capture file only when you connect with `--provider-network-logs`; otherwise there are no provider artifacts to fetch.
 

@@ -243,7 +243,7 @@ What a **Yes** does not claim:
 | [Screen recording](/docs/commands#media-and-logs) | No | No | No | No | Yes | Yes | No | No | unverified | unverified | Refused by its plugin (per plugin docs) | unverified |
 | [App logs](/docs/debugging-profiling#logs) | No | No | No | No | Yes | Yes | No | No | unverified | unverified | Refused by its plugin (per plugin docs) | unverified |
 | [HTTP(S) request inspection](/docs/debugging-profiling#network-inspection) | No | No | No | No | Yes | Yes | No | No | unverified | unverified | unverified | unverified |
-| [Performance samples (frames, memory, CPU profiles)](/docs/debugging-profiling#performance-snapshots) | No | No | No | No | No | Frame and memory samples and HPROF heap snapshots; native captures and CPU profiles are unavailable | No | No | Frame and memory samples and HPROF heap snapshots; native captures and CPU profiles are unavailable (per plugin docs) | unverified | unverified | unverified |
+| [Performance samples (frames, memory, CPU profiles)](/docs/debugging-profiling#performance-snapshots) | No | No | No | No | Memory footprint samples and memory-report text snapshots; frames, memgraph files, native captures, and CPU profiles are unavailable | Frame and memory samples and HPROF heap snapshots; native captures and CPU profiles are unavailable | No | No | Frame and memory samples and HPROF heap snapshots; native captures and CPU profiles are unavailable (per plugin docs) | unverified | unverified | unverified |
 | [Audio probe](/docs/debugging-profiling#audio-probes) | No | No | No | No | No | No | No | No | unverified | unverified | unverified | unverified |
 
 What a **Yes** does not claim:
@@ -324,9 +324,9 @@ What a **Yes** does not claim:
 | [Lock screen](/docs/commands#navigation) | No | No | No | No | Yes | No | No | No | unverified | unverified | unverified | unverified |
 | [Foldable pose](/docs/commands#navigation) | No | No | No | No | No | No | No | No | No (per plugin docs) | No (per plugin docs) | No (per plugin docs) | unverified (depends on the pool’s model) |
 | [TV remote keys](/docs/commands#tv-targets) | No | No | No | No | No | No | No | No | unverified | unverified | unverified | unverified |
-| [System and app settings helpers](/docs/commands#settings-helpers) | No | No | No | No | Yes | Yes | Appearance, location coordinates, permission, clear app state, and reset keychain; no reads | Appearance, location coordinates, permission, and clear app state; no reads | No writes (per plugin docs) | unverified | Refused by its plugin (per plugin docs) | unverified |
+| [System and app settings helpers](/docs/commands#settings-helpers) | No | No | No | No | As on the iOS Simulator, except time zone and reset keychain | Yes | Appearance, location coordinates, permission, clear app state, and reset keychain; no reads | Appearance, location coordinates, permission, and clear app state; no reads | Location on and off, appearance, locale, and permission for the session app; location coordinates are unavailable (per plugin docs) | unverified | Refused by its plugin (per plugin docs) | unverified |
 | [Clipboard read and write](/docs/commands#clipboard) | Yes | Yes | Yes | Yes | Yes | Write only with `cmd clipboard` | No | No | Refused on Android 16 (per plugin docs) | unverified | Yes (per plugin docs) | unverified |
-| [Push notification simulation](/docs/commands#push-notification-simulation) | No | No | No | No | Yes | No | No | No | unverified | unverified | unverified | unverified |
+| [Push notification simulation](/docs/commands#push-notification-simulation) | No | No | No | No | Yes | Yes | No | No | unverified | unverified | unverified | unverified |
 | [App event triggers through the app hook](/docs/commands#app-event-triggers-app-hook) | Yes | Yes | Yes | Yes | Yes | Yes | No | No | unverified | unverified | unverified | unverified |
 | [Call and SMS simulation](/docs/commands#navigation) | No | No | No | No | No | No | No | No | unverified | unverified | unverified | unverified |
 

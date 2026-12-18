@@ -32,6 +32,18 @@ export type CellQualification = Readonly<{
   admits?: readonly string[];
   /** Advertised operations the text names as unavailable; any presence fails generation. */
   refuses?: readonly string[];
+  /**
+   * The exact subjects the text names as admitted, by subject-scoped advertised operation. A
+   * subject the facts refuse, or one they admit that the list leaves out, fails generation.
+   */
+  subjects?: Readonly<Record<string, readonly string[]>>;
+  /**
+   * For a column that mirrors a local column, the exact subjects the text names as exceptions, by
+   * subject-scoped advertised operation: what the local column admits and this column refuses.
+   * Any other difference, an exception that no longer differs, or a subject this column admits
+   * that the local column refuses, fails generation.
+   */
+  exceptSubjects?: Readonly<Record<string, readonly string[]>>;
 }>;
 
 export type FactRow = Readonly<{
@@ -374,6 +386,17 @@ export const MATRIX_SECTIONS: readonly MatrixSection[] = [
         commands: ['perf'],
         link: docs('debugging-profiling', 'performance-snapshots'),
         cells: {
+          'limrun-ios': {
+            text: 'Memory footprint samples and memory-report text snapshots; frames, memgraph files, native captures, and CPU profiles are unavailable',
+            admits: ['perfMemorySample', 'perfMemorySnapshot'],
+            refuses: [
+              'perfFrames',
+              'perfNativeCaptureStart',
+              'perfNativeCaptureReattach',
+              'perfNativeCaptureCleanup',
+              'perfProfileReport',
+            ],
+          },
           'limrun-android': {
             text: 'Frame and memory samples and HPROF heap snapshots; native captures and CPU profiles are unavailable',
             admits: ['perfFrames', 'perfMemorySample', 'perfMemorySnapshot'],
@@ -592,26 +615,44 @@ export const MATRIX_SECTIONS: readonly MatrixSection[] = [
             text: 'Clear app state only; other settings and reads unsupported',
             admits: ['setSetting'],
             refuses: ['readSetting'],
+            subjects: { setSetting: ['clear-app-state'] },
           },
           'harmonyos-device': {
             text: 'Clear app state only; other settings and reads unsupported',
             admits: ['setSetting'],
             refuses: ['readSetting'],
+            subjects: { setSetting: ['clear-app-state'] },
           },
           'ios-device': {
             text: 'USB-connected CoreDevice phones: Wi-Fi and Airplane Mode switches; other settings and reads unsupported',
             admits: ['setSetting'],
             refuses: ['readSetting'],
+            subjects: { setSetting: ['airplane', 'wifi'] },
+          },
+          'limrun-ios': {
+            text: 'As on the iOS Simulator, except time zone and reset keychain',
+            admits: ['setSetting', 'readSetting'],
+            exceptSubjects: { setSetting: ['reset-keychain', 'timezone'] },
           },
           'revyl-ios': {
             text: 'Appearance, location coordinates, permission, clear app state, and reset keychain; no reads',
             admits: ['setSetting'],
             refuses: ['readSetting'],
+            subjects: {
+              setSetting: [
+                'appearance',
+                'clear-app-state',
+                'location',
+                'permission',
+                'reset-keychain',
+              ],
+            },
           },
           'revyl-android': {
             text: 'Appearance, location coordinates, permission, and clear app state; no reads',
             admits: ['setSetting'],
             refuses: ['readSetting'],
+            subjects: { setSetting: ['appearance', 'clear-app-state', 'location', 'permission'] },
           },
         },
       },

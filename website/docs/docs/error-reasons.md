@@ -330,6 +330,7 @@ When lease release cannot be confirmed, `error.details.releaseStatus` is `unknow
 | `plugin-unavailable` | The selected plugin cannot supply the requested provider. |
 | `duplicate_provider` | Two plugins claim one provider id, or a plugin claims an id that routing or a built-in provider owns. |
 | `duplicate_replay_backend` | Two plugins claim the same replay backend. |
+| `hosted_replay_unavailable` | The cloud session's provider package does not supply the requested replay backend. |
 | `plugin-registry-closed` | A request tries to load a plugin after the registry closed. |
 | `incompatible_plugin` | The package exports no plugin entry or declares no provider contract this build can load. |
 | `plugin_load_failed` | The plugin's metadata or code could not be read, resolved, or loaded. |
@@ -443,6 +444,7 @@ When lease release cannot be confirmed, `error.details.releaseStatus` is `unknow
 | `android-process-probe-unavailable` | `adb pidof` or the resumed-activity read did not answer, so process state is unknown. |
 | `android-kill-process-survived` | `am kill` returned and the process is still running; force-stop it instead. |
 | `android-kill-requires-background-app` | `am kill` only reaps background processes, so it refuses the foreground app. |
+| `hosted_replay_unavailable` | The cloud session's provider package does not supply the requested replay backend. |
 | `timeout` | The cooperative deadline ended the attempt while the abandoned replay may still run. |
 | `timeout_cleanup_pending` | Cleanup of an abandoned replay is still pending, so the suite stops instead of retrying. |
 
@@ -556,6 +558,7 @@ When lease release cannot be confirmed, `error.details.releaseStatus` is `unknow
 | `android-process-probe-unavailable` | `adb pidof` or the resumed-activity read did not answer, so process state is unknown. |
 | `android-kill-process-survived` | `am kill` returned and the process is still running; force-stop it instead. |
 | `android-kill-requires-background-app` | `am kill` only reaps background processes, so it refuses the foreground app. |
+| `hosted_replay_unavailable` | The cloud session's provider package does not supply the requested replay backend. |
 
 ### `type`
 
@@ -664,6 +667,8 @@ These reasons can come from more than one command.
 | --- | --- |
 | `android-snapshot-helper-not-current` | A current-only check found no current helper: nothing ran, so there is nothing to recover. |
 | `android_snapshot_helper_runtime_occupied` | Another helper process still holds UiAutomation, so nothing can take the runtime. |
+| `android_snapshot_helper_session_not_sent` | The connection failed or closed before the helper proved the session secret. |
+| `android_snapshot_helper_session_exchange_failed` | The command was sent, then the connection failed or closed before the helper answered. |
 | `android_snapshot_helper_session_request_timeout` | The helper accepted the session request but sent no answer before the command deadline. |
 | `android_snapshot_helper_session_peer_unverified` | The listener could not prove the session secret, so it is not the helper this session launched. |
 | `android_snapshot_helper_session_response_too_large` | The helper answer passed the host byte limit, so the host dropped it. |
