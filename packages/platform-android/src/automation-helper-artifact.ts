@@ -10,10 +10,7 @@ import {
   createAndroidHelperInstallStep,
   type AndroidSnapshotHelperInstallCheck,
 } from './snapshot-helper-install.ts';
-import {
-  getAndroidSnapshotHelperSessionDeviceKey,
-  recoverAndroidSnapshotHelperRetirement,
-} from './snapshot-helper-retirement.ts';
+import { getAndroidSnapshotHelperSessionDeviceKey } from './snapshot-helper-retirement.ts';
 import type {
   AndroidSnapshotHelperArtifact,
   AndroidSnapshotHelperInstallResult,
@@ -57,12 +54,7 @@ export async function prepareAndroidAutomationHelper(
   // the bundled one so both transports install and run the single shared helper (issue #1275).
   const artifact =
     adbProvider.snapshotHelperArtifact ?? (await resolveAndroidAutomationHelperArtifact());
-  const deviceKey = getAndroidSnapshotHelperSessionDeviceKey(device);
-  await recoverAndroidSnapshotHelperRetirement({
-    deviceKey,
-    adb: adbProvider.exec,
-    signal,
-  });
+  const deviceKey = getAndroidSnapshotHelperSessionDeviceKey(device, adbProvider);
   const installCheck = createAndroidHelperInstallStep({
     adb: adbProvider.exec,
     adbProvider,

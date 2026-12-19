@@ -1,6 +1,10 @@
 import { AppError, asAppError, type ReasonTable } from '@agent-device/kernel/errors';
 import { emitDiagnostic, withDiagnosticTimer } from '@agent-device/host-kit/diagnostics';
-import { stopAndroidSnapshotHelperSession } from './snapshot-helper-session-lifecycle.ts';
+import {
+  getLiveAndroidSnapshotHelperSession,
+  stopAndroidSnapshotHelperSession,
+} from './snapshot-helper-session-lifecycle.ts';
+import { isAndroidHelperStateShared } from './snapshot-helper-retirement.ts';
 import {
   inspectInstalledAndroidHelper,
   installAndroidHelperReplacingInstalled,
@@ -19,7 +23,7 @@ import type {
   AndroidSnapshotHelperInstallResult,
 } from './snapshot-helper-types.ts';
 
-/** The device base APK path whose bytes matched the artifact, by device, package, and artifact. */
+/** The device base APK path whose bytes matched the artifact, by route key, package, and artifact. */
 const verifiedSnapshotHelperApkPaths = new Map<string, string>();
 
 export function forgetAndroidSnapshotHelperInstall(options: {
@@ -57,7 +61,11 @@ function getInstallCacheKey(
   versionCode: number,
   sha256: string,
 ): string | undefined {
-  return deviceKey ? `${deviceKey}\0${packageName}\0${versionCode}\0${sha256}` : undefined;
+  // Only a route's own verification admits a warm launch on it. Operation-local keys verify every
+  // launch, because nothing they learn is published.
+  return deviceKey && isAndroidHelperStateShared(deviceKey)
+    ? `${deviceKey}\0${packageName}\0${versionCode}\0${sha256}`
+    : undefined;
 }
 
 function forgetInstalledSnapshotHelper(cacheKey: string | undefined): void {
@@ -143,6 +151,8 @@ export function createAndroidHelperInstallStep(
 ): AndroidSnapshotHelperInstallCheck {
   const { artifact, installPolicy, command, deviceKey, signal } = options;
   return createAndroidSnapshotHelperInstallCheck(async () => {
+    // Only the generation found before the install is this install's to stop.
+    const found = await getLiveAndroidSnapshotHelperSession(deviceKey);
     const install = await withDiagnosticTimer(
       `android_${command}_helper_install`,
       async () => await ensureAndroidSnapshotHelper(options),
@@ -164,7 +174,7 @@ export function createAndroidHelperInstallStep(
         reason: install.reason,
       },
     });
-    if (install.installed) await stopAndroidSnapshotHelperSession(deviceKey, { signal });
+    if (install.installed && found) await stopAndroidSnapshotHelperSession(found, { signal });
     return install;
   });
 }

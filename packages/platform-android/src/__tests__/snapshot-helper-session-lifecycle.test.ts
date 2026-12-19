@@ -1,10 +1,13 @@
+import {
+  resolveAndroidSnapshotHelperSessionBudgetMs,
+  resolveAndroidSnapshotHelperSessionCaptureOptions,
+} from '../snapshot-helper-capture.ts';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test, vi } from 'vitest';
 import { captureAndroidSnapshotWithHelperSession } from '../snapshot-helper-session.ts';
 import {
   resetAndroidSnapshotHelperSessions,
-  resolveAndroidSnapshotHelperSessionBudgetMs,
-  resolveAndroidSnapshotHelperSessionCaptureOptions,
+  getLiveAndroidSnapshotHelperSession,
   stopAndroidSnapshotHelperSession,
 } from '../snapshot-helper-session-lifecycle.ts';
 import { recoverAndroidSnapshotHelperRetirement } from '../snapshot-helper-retirement.ts';
@@ -43,6 +46,7 @@ test('returns undefined when persistent sessions are disabled', async () => {
     {
       adb: provider.exec,
       adbProvider: provider,
+      deviceKey: 'android:emulator-5554',
     },
     currentInstallCheck(),
   );
@@ -58,7 +62,10 @@ test('returns undefined when the adb provider cannot spawn a helper process', as
     return { exitCode: 0, stdout: '', stderr: '' };
   };
 
-  const output = await captureAndroidSnapshotWithHelperSession({ adb }, currentInstallCheck());
+  const output = await captureAndroidSnapshotWithHelperSession(
+    { adb, deviceKey: 'android:emulator-5554' },
+    currentInstallCheck(),
+  );
 
   assert.equal(output, undefined);
   assert.deepEqual(calls, []);
@@ -234,7 +241,7 @@ test('a session that reaches ready settles a release the device could not confir
     },
     currentInstallCheck(),
   );
-  await stopAndroidSnapshotHelperSession(deviceKey);
+  await stopAndroidSnapshotHelperSession((await getLiveAndroidSnapshotHelperSession(deviceKey))!);
 
   const started = await captureAndroidSnapshotWithHelperSession(
     {
@@ -739,7 +746,7 @@ test('probes the adb transport once per device instead of once per teardown', as
       },
       currentInstallCheck(),
     );
-    await stopAndroidSnapshotHelperSession(deviceKey);
+    await stopAndroidSnapshotHelperSession((await getLiveAndroidSnapshotHelperSession(deviceKey))!);
   }
 
   assert.equal(calls.filter((args) => args[0] === 'features').length, 1);
@@ -797,6 +804,7 @@ test('records a declined acquisition in its request diagnostics', async () => {
             {
               adb: provider.exec,
               adbProvider: provider,
+              deviceKey: 'android:emulator-5554',
             },
             currentInstallCheck(),
           ),
