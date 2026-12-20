@@ -80,6 +80,21 @@ agent-device close
 agent-device disconnect
 ```
 
+With a direct Revyl profile, the CLI refuses `clipboard`, `open --launch-args` and iOS `back`
+before it rents a device. It also checks the requested command options. For example, it refuses
+`snapshot --actions`, `orientation auto`, `settings wifi off`, multi-touch gestures, Android
+`boot --headless` and `open --bundle-url` before rental. For `batch`, this check applies to the first step.
+
+Revyl uses its own screenshot endpoint. Before rental, the CLI refuses `screenshot --capture-backend runner`
+and `--screen-mask black` on both `screenshot` and live `diff screenshot` captures.
+
+On iOS, `open <app> <url>` and `open <app> --launch-url <url>` launch the app before sending the URL.
+The result warns that launching an already running app can restart it.
+
+Revyl cannot identify the foreground app. Standalone snapshots and the snapshot inside `open`
+omit `appName` and `appBundleId`. With `open <url>`, the result and startup metrics also omit
+`appBundleId`. The Node client leaves `appId` unset. The session keeps the previous app for `close`.
+
 `close` ends the app on the device. `disconnect`, and any daemon shutdown, ends the Revyl session, so
 the device is returned. While the session is connected, the plugin tells Revyl it is still in use
 once a minute, so a pause between commands does not end it. If the process exits without
@@ -107,6 +122,13 @@ A Revyl session runs the commands that reach a device through Revyl's device act
 - `install` of a local build, `install-from-source` from a URL or CI artifact, `open` with the app's
   bundle identifier or package name, `open` with a deep link or URL, and `close` for the app the
   session opened.
+  `open <app> <url>` and `open <app> --launch-url <url>` launch the app, then open the URL. When
+  this session already launched the app and has not closed it, `open <app> <url>` sends only the
+  URL. Otherwise Revyl may restart a running iOS app when it is launched; to open a link without
+  that risk, run `open <url>`, which sends only the URL. With `--relaunch`, the app is ended
+  first.
+  Revyl does not report which app is in front, so the `appBundleId` in a `snapshot` result is the
+  app this session opened, not evidence that it is on screen. Read the tree to confirm.
 - `home`, and `back` on Android. iOS has no system back button; click the app's own back control.
 - `orientation`. A worker that reports precise orientation, as Revyl's Android emulators do, rotates
   to all four sides. Any other worker, such as an iOS simulator, rotates to `portrait` and
@@ -131,7 +153,8 @@ report a refused command as a success:
   `gesture pan --hold-ms` refuse, because Revyl has no multi-touch or held-drag action.
   `gesture swipe split-view-left|split-view-right|split-view-exit` refuses with
   `split_view_unavailable`, because a straight drag cannot enter or leave Split View.
-- `keyboard`, `clipboard`, `alert`, `fold`, `telephony`, and `tv-remote` are not supported.
+- `keyboard`, `clipboard` (read and write), `alert`, `fold`, `telephony`, and `tv-remote` are not
+  supported. Revyl has no pasteboard action.
 - The other `settings` refuse: `wifi`, `airplane`, `mobile-data`, `bluetooth`, `animations`,
   `text-size`, `locale`, `timezone`, `faceid`, `touchid`, and `fingerprint`. Revyl's devices refuse airplane mode, and the
   worker has no action for the rest.
