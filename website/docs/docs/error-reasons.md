@@ -272,8 +272,10 @@ When lease release cannot be confirmed, `error.details.releaseStatus` is `unknow
 | Reason | Meaning |
 | --- | --- |
 | `app_log_redact_pattern_invalid` | A redaction pattern in `AGENT_DEVICE_APP_LOG_REDACT_PATTERNS` does not compile; `details.patternIndex` names the field and the pattern text is not echoed. |
+| `app_log_redaction_incomplete` | The configured patterns did not finish redacting a window within their deadline, so the window was refused rather than shown. |
 | `APP_LOG_CURSOR_EXPIRED` | The cursor names a position that `logs clear` or rotation removed. `details.earliestCursor` is the oldest position still readable. |
 | `simulator-log-stream-launch-timeout` | The simulator log stream did not start in time. |
+| `simulator-log-scope-unavailable` | The install path of the app could not be read, so the stream cannot be scoped to it. |
 
 ### `longpress`
 
@@ -299,6 +301,7 @@ When lease release cannot be confirmed, `error.details.releaseStatus` is `unknow
 | Reason | Meaning |
 | --- | --- |
 | `launch-console-owner-unadmitted` | --launch-console was asked for on an app-launch owner that cannot stream a console. |
+| `android_run_as_unavailable` | `adb shell run-as` cannot drop privileges on this Android device, so no app's dev-server preferences can be written. A forward on the default Metro port 8081 still opens and reports `data.metroPreferencesNotWritten`; any other port refuses with `UNSUPPORTED_OPERATION`. |
 | `boot-owner-unverified` | The session found a stopped device, but its open did not prove it booted the device. |
 | `app-device-scope` | This session drives one macOS app as its own device, so it cannot open or close another app or open a surface other than `app`. Open another app in a separate `--session`. A whole-Mac surface such as `--surface desktop` opens only after the sessions holding app devices on that Mac end. |
 | `metro_route_replacement_lost` | A failed open lost the previous Metro tunnel. If the failure already has a reason, metroRouteReason identifies the loss. lostPort and requestedPort name the two ports. |
