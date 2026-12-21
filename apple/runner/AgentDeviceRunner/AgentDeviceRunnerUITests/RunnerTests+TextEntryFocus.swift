@@ -174,7 +174,7 @@ extension RunnerTests {
           refreshPoint: textEntryRefreshPoint(frame: input.frameOnScreen, fallbackTo: requestedPoint),
           prefersFocusedElement: false,
           contentTranslation: contentTranslation,
-          caretPreparation: .alreadyFocused,
+          clearPreparation: .alreadyFocused,
           boundIdentity: identity,
           postFocusRead: input
         )
@@ -188,7 +188,7 @@ extension RunnerTests {
         )
         return focusedTextEntryTarget(
           read.element, read: read, requestedPoint: requestedPoint, contentTranslation: contentTranslation,
-          boundIdentity: identity, caretPreparation: textValueForClear(read.attributes) == nil ? .beforeClear : .justFocused
+          boundIdentity: identity, clearPreparation: textValueForClear(read.attributes) == .unreadable ? .positionCaret : .recheckFocus
         )
       }
 #endif
@@ -339,14 +339,14 @@ extension RunnerTests {
     requestedPoint: CGPoint,
     contentTranslation: TextEntryContentTranslation,
     boundIdentity: TextEntryInputIdentity? = nil,
-    caretPreparation: CaretPreparation = .beforeClear
+    clearPreparation: ClearPreparation = .positionCaret
   ) -> TextEntryTarget {
     return TextEntryTarget(
       element: element,
       refreshPoint: textEntryRefreshPoint(frame: read?.frameOnScreen, fallbackTo: requestedPoint),
       prefersFocusedElement: false,
       contentTranslation: contentTranslation,
-      caretPreparation: caretPreparation,
+      clearPreparation: clearPreparation,
       boundIdentity: boundIdentity,
       postFocusRead: read?.snapshot == nil ? nil : read
     )
