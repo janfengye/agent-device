@@ -37,6 +37,7 @@ import type {
   SessionRef,
   SessionRuntimeHints,
   SessionState,
+  TestAttemptParentFacts,
 } from './session-state.ts';
 import type { SessionLifetimeRef } from './session-lifetime-ref.ts';
 import { recordActionEntry, type RecordActionEntry } from './session-action-recorder.ts';
@@ -218,13 +219,17 @@ export class SessionStore {
   }
 
   /** #5129: the live parent facts the attempt gates read, resolved fresh on every call. */
-  resolveTestAttemptParent(ref: SessionLifetimeRef) {
-    const session = this.resolveCurrent(ref);
+  resolveTestAttemptParent(req: DaemonRequest): TestAttemptParentFacts | undefined {
+    const parentRef = req.internal?.testAttemptParent;
+    if (parentRef === undefined) return undefined;
+    const session = this.resolveCurrent(parentRef);
+    if (session === undefined) return undefined;
     return {
-      claimOwnership: session?.deviceClaim,
-      lease: session?.lease,
-      device: session?.device,
-      appBundleId: session?.appBundleId,
+      parentSession: parentRef.address,
+      claimOwnership: session.deviceClaim,
+      lease: session.lease,
+      device: session.device,
+      appBundleId: session.appBundleId,
     };
   }
 
@@ -793,16 +798,13 @@ export type WithSessionExecutionLock = <T>(
   signal?: AbortSignal,
 ) => Promise<T>;
 
-/**
- * What a command may learn about the session it acts on: the neutral facts its guards, runtime
- * inputs and refusal wording need. The mutable session record stays behind this projection, so a
- * converted caller can neither read nor write a session field it did not declare.
- */
+/** Neutral session facts a mutating command may read without exposing the mutable session record. */
 export type SessionTargetContext = Readonly<{
   /** Public session name, for refusal wording only. */
   name: string;
   device: DeviceInfo;
   appBundleId?: string;
+  surface?: SessionState['surface'];
   traceLogPath?: string;
 }>;
 
@@ -843,13 +845,7 @@ export class SessionCoordinator {
     return this.bind(ref, () => active() && !isRequestCanceled(req.meta?.requestId));
   }
 
-  /**
-   * Hands the admitted request the session effects a mutating command owns: the target context it
-   * reads, the ref-frame expiry at its side-effect seam, and its recorded action. The brand is
-   * constructed here only, so nothing outside the dispatcher can forge one, and every operation
-   * checks the admitted lifetime again when used. An ended lifetime refuses with its own typed
-   * reason and never resolves the address again, so a stale capability cannot reach a successor.
-   */
+  /** Hands the admitted request the `AuthorizedMutation` effects; only here constructs the brand. */
   mutate(req: DaemonRequest, ref: SessionRef, active: () => boolean): AuthorizedMutation {
     const session = this.#store.requireCurrent(ref);
     assertRequestHoldsSessionLease(req, session);
@@ -865,6 +861,7 @@ export class SessionCoordinator {
           name: current.name,
           device: current.device,
           ...(current.appBundleId === undefined ? {} : { appBundleId: current.appBundleId }),
+          ...(current.surface === undefined ? {} : { surface: current.surface }),
           ...(current.trace?.outPath === undefined ? {} : { traceLogPath: current.trace.outPath }),
         });
       },

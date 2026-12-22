@@ -259,7 +259,7 @@ Open apps and links:
 Open an app, deep link or URL, save replays.
 
 ```bash
-agent-device open [appOrUrl] [url] [--activity <component>] [--launch-console <path>] [--launch-args <arg>] [--test-ime] [--no-test-ime] [--save-script [path]] [--force, --overwrite] [--no-record] [--relaunch] [--no-snapshot] [--timeout <ms>] [--wait <ms>] [--surface app|frontmost-app|desktop|menubar] [--metro-host <host>] [--metro-port <port>] [--bundle-url <url>] [--no-metro-reverse] [--launch-url <url>] [--os <version|range>] [--image-tag <tag>] [--device-mode <slim|full>] [--device-baseline <name>] [--device-needs <feature,...>] [--physical]
+agent-device open [appOrUrl] [url] [--activity <component>] [--launch-console <path>] [--launch-args <arg>] [--test-ime] [--no-test-ime] [--save-script [path]] [--force, --overwrite] [--no-record] [--relaunch] [--no-snapshot] [--timeout <ms>] [--wait <ms>] [--surface app|frontmost-app|springboard|desktop|menubar] [--metro-host <host>] [--metro-port <port>] [--bundle-url <url>] [--no-metro-reverse] [--launch-url <url>] [--os <version|range>] [--image-tag <tag>] [--device-mode <slim|full>] [--device-baseline <name>] [--device-needs <feature,...>] [--physical]
 ```
 
 Aliases: `launch`, `relaunch`.
@@ -273,7 +273,7 @@ Aliases: `launch`, `relaunch`.
 | `--device-baseline <name>` | Proxy lease: saved device state (baseline) the backend restores on the leased device; refused without such a backend |
 | `--device-needs <feature,...>` | Proxy lease: slim simulator features to keep running, for example push,contacts; refused without such a backend |
 | `--physical` | Proxy lease: ask the backend for a physical device instead of a simulator or emulator; refused without such a backend |
-| `--surface app\|frontmost-app\|desktop\|menubar` | macOS session surface for open (defaults to app) |
+| `--surface app\|frontmost-app\|springboard\|desktop\|menubar` | Session surface for open: iOS supports app\|springboard; macOS supports app\|frontmost-app\|desktop\|menubar; Linux supports app\|desktop\|frontmost-app (defaults to app) |
 | `--metro-host <host>` | Session-scoped Metro/debug host hint |
 | `--metro-port <port>` | Metro port. On open with a local daemon, a port alone verifies this project and forwards localhost on Android ADB and Limrun iOS until close or disconnect |
 | `--no-metro-reverse` | open: verify this project on localhost and use your existing route without creating a forward |
@@ -747,7 +747,7 @@ agent-device doctor [--platform ios|android|harmonyos|vega|macos|linux|web|apple
 
 | Option | What it does |
 | --- | --- |
-| `--app <id-or-name>` | Target an app without opening it: doctor verifies an installed app by id or name; settings applies an app-scoped change (permission, iOS location) to a bundle id or package |
+| `--app <id-or-name>` | Target an app without opening it: doctor verifies an installed app by id or name; settings applies an app-scoped change (permission, iOS location) to a bundle id or package; pull requires it (or an active session app) for iOS App Group lookup and membership verification |
 | `--remote` | Doctor: check remote connection setup instead of local device inventory |
 
 Exact behavior: `agent-device help doctor`.
@@ -1859,6 +1859,27 @@ agent-device install-from-source "$url" --platform android
 
 In a GitHub Actions job, use `${{ secrets.GITHUB_TOKEN }}` instead of `gh auth token`. The token stays on the machine that runs the command.
 
+## App Group file pull (iOS)
+
+<!-- generated:command pull -->
+
+Pull a file from an iOS App Group container.
+
+```bash
+agent-device pull <remote-path> <local-path> --app-group <group-id> [--app <bundle-id>]
+```
+
+| Option | What it does |
+| --- | --- |
+| `--app <id-or-name>` | Target an app without opening it: doctor verifies an installed app by id or name; settings applies an app-scoped change (permission, iOS location) to a bundle id or package; pull requires it (or an active session app) for iOS App Group lookup and membership verification |
+| `--app-group <group-id>` | iOS App Group container identifier for pull (for example group.com.example.shared) |
+
+Supported targets: [App Group file pull (iOS)](/docs/capabilities#system-and-hardware).
+
+Exact behavior: `agent-device help pull`.
+
+<!-- /generated -->
+
 ## Push notification simulation
 
 <!-- generated:command push -->
@@ -1922,7 +1943,7 @@ agent-device settings <wifi|bluetooth|airplane|mobile-data|keep-awake|location|a
 
 | Option | What it does |
 | --- | --- |
-| `--app <id-or-name>` | Target an app without opening it: doctor verifies an installed app by id or name; settings applies an app-scoped change (permission, iOS location) to a bundle id or package |
+| `--app <id-or-name>` | Target an app without opening it: doctor verifies an installed app by id or name; settings applies an app-scoped change (permission, iOS location) to a bundle id or package; pull requires it (or an active session app) for iOS App Group lookup and membership verification |
 
 Supported targets: [System and app settings helpers](/docs/capabilities#system-and-hardware).
 
@@ -2716,19 +2737,28 @@ agent-device audio probe stop
 
 <!-- generated:command debug -->
 
-Symbolicate Apple crash artifacts.
+Inspect Apple crash reports and symbols.
 
 ```bash
-agent-device debug symbols --artifact <crash.ips|crash.log> (--dsym <App.dSYM> | --search-path <dir>) [--out <symbolicated>]
+agent-device debug symbols --artifact <crash.ips|crash.log> (--dsym <App.dSYM> | --search-path <dir>) [--out <symbolicated>] | debug crashes [--match <pattern>] [--limit <n>] [--out <dir>]
 ```
+
+**`debug symbols`**
 
 | Option | What it does |
 | --- | --- |
+| `--out <path>` | Output path |
 | `--artifact <path>` | Debug symbols: Apple crash artifact path (.ips, .crash, or .log) |
 | `--dsym <path>` | Debug symbols: matching .dSYM bundle path |
 | `--search-path <dir>` | Debug symbols: directory to scan for matching .dSYM bundles |
 
-Also accepts: [common options](#common-options): `--out <path>`.
+**`debug crashes`**
+
+| Option | What it does |
+| --- | --- |
+| `--out <path>` | Output path |
+| `--match <pattern>` | Debug crashes: regex or substring filter on crash report filename |
+| `--limit <n>` | Debug crashes: maximum number of reports to return or pull |
 
 Exact behavior: `agent-device help debug`.
 
@@ -2788,7 +2818,7 @@ Run `proxy` on the machine that can reach the simulator, emulator, or device, an
 
 ## Rent a cloud device
 
-`connect cloud` books a hosted iOS or Android device through [DeviceRouter](https://agent-device.dev/router), which picks a provider by price, availability and capabilities. DeviceRouter is in paid Early Access; see [Device clouds](/docs/device-clouds#devicerouter) for the setup. Every DeviceRouter device is a simulator or an emulator, and each provider offers its own capabilities.
+`connect cloud` books a hosted iOS or Android device through [DeviceRouter](https://agent-device.dev/router). Add `--vendor <id>` to use only that provider. Otherwise, DeviceRouter tries matching providers from lowest to highest price per minute. DeviceRouter is in paid Early Access; see [Device clouds](/docs/device-clouds#devicerouter) for the setup. Every DeviceRouter device is a simulator or an emulator, and each provider offers its own capabilities.
 
 After sign-in, `connect cloud` installs `@agent-device/router`, which adds the ADC, Limrun, Revyl and run.cloud plugins, whenever one of them is missing, and prints one progress line on stderr. If the install fails, it prints the command to run on stderr and books from the providers agent-device supports natively. Copy that command as printed: a source build adds a release tag to it. The JSON output does not change.
 
