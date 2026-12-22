@@ -131,7 +131,7 @@ agent-device disconnect
 
 Use a selector from your app's snapshot in place of `Continue`.
 
-On Android, agent-device connects to Limrun over an ADB tunnel. Snapshots use the Android snapshot helper, local installs use HTTP delta sync, and port reverse runs over ADB, including the usual reverse setup for a local Metro server. `push` sends the same broadcast as on a local emulator, with the same payload format.
+For Android, install Android SDK Platform-Tools and put `adb` on PATH on the machine running agent-device. The CLI connects to Limrun over an ADB tunnel. Snapshots use the Android snapshot helper, local installs use HTTP delta sync, and port reverse runs over ADB, including the usual reverse setup for a local Metro server. `push` sends the same broadcast as on a local emulator, with the same payload format.
 
 ## Use an iOS simulator
 
@@ -217,7 +217,7 @@ agent-device perf memory sample --json
 agent-device perf memory snapshot --kind memory-report --out ./memory-report.txt
 ```
 
-A memory sample waits up to five seconds for the next live sample of the session app. It reports the physical footprint and its peak in bytes, the figures Xcode's memory gauge shows. Footprint is not resident memory, so do not compare it with a local simulator sample. A memory report is a text file with the simulator's `leaks`, `heap -s`, and `vmmap --summary` output for the app process. The app must be running, and only apps you installed can be inspected. One report or stack sample runs at a time on an instance. Frame statistics, memgraph files, CPU profiles, and native traces remain unavailable on Limrun iOS.
+A memory sample waits up to five seconds for the next live sample of the session app. It reports the physical footprint and its peak in bytes, the figures Xcode's memory gauge shows. Footprint is not resident memory, so do not compare it with a local simulator sample. A memory report is a text file with the simulator's `leaks`, `heap -s`, and `vmmap --summary` output for the app process. The app must be running, and only apps you installed can be inspected. For an iOS system app such as Settings, a sample reports unavailable with the reason `limrun_perf_system_app_not_sampled`. One report or stack sample runs at a time on an instance. Frame statistics, memgraph files, CPU profiles, and native traces remain unavailable on Limrun iOS.
 
 ## Read iOS app logs
 
