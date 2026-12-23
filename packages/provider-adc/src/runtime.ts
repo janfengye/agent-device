@@ -17,10 +17,13 @@ import {
   createProviderLeaseTable,
   type ProviderLeaseStartControl,
 } from '@agent-device/provision-kit/provider-lease-table';
-import { adcClient, type Credentials } from './client.ts';
+import { adcClient, type Attach, type Credentials } from './client.ts';
 import { connectAdb } from './tunnel.ts';
 import { formFactor } from './target.ts';
 
+type Direct = { kind: 'direct'; client: ReturnType<typeof adcClient>; submitted: Set<string> };
+type Attached = { kind: 'attached'; access: Attach; owner?: string };
+type Tunnel = Awaited<ReturnType<typeof connectAdb>>;
 type Handle = { leaseId: string; adcId?: string };
 export type AdcSession = {
   leaseId: string;
@@ -55,21 +58,20 @@ export function createRegistration(
     | 'closeAdbRoute'
   >,
 ) {
-  const client = config.kind === 'direct' ? adcClient(config) : undefined;
-  const tunnels = new Map<string, Awaited<ReturnType<typeof connectAdb>>>();
-  const routes = new Map<string, AndroidAdbRoute>();
-  const deviceLeases = new Map<string, string>();
-  let attachedOwner: string | undefined;
-  const endedTunnels = new Set<string>();
-  const submitted = new Set<string>();
+  const source: Direct | Attached =
+    config.kind === 'direct'
+      ? { kind: 'direct', client: adcClient(config), submitted: new Set() }
+      : { ...config };
+  const connections = new Map<string, { tunnel: Tunnel; route?: AndroidAdbRoute }>();
+  const issuedDevices = new Map<string, { leaseId: string; target: DeviceInfo['target'] }>();
+  const endedTunnels = new Map<string, string>();
   async function rent(
+    { client, submitted }: Direct,
     handle: Handle,
-    tv: boolean,
-    rental: Allocation['rental'],
+    { tv, rental }: Allocation,
     control: ProviderLeaseStartControl<Handle>,
   ) {
     const { signal } = control;
-    if (!client) throw new Error('Missing ADC client');
     const key = reconciliationKey(handle.leaseId);
     rental?.beforeCreate(key);
     submitted.add(handle.leaseId);
@@ -100,29 +102,27 @@ export function createRegistration(
   const table = createProviderLeaseTable<AdcSession, Handle, Allocation>({
     startTimeoutMs: 180_000,
     stopTimeoutMs: 25_000,
-    async start(lease, { tv, rental }, control) {
-      const { leaseId } = lease;
+    async start({ leaseId }, allocation, control) {
+      const { tv, rental } = allocation;
       const { signal } = control;
       const handle: Handle = { leaseId };
       let access;
-      if (config.kind === 'attached') {
-        if (attachedOwner !== undefined && attachedOwner !== leaseId)
+      if (source.kind === 'attached') {
+        if (source.owner !== undefined && source.owner !== leaseId)
           throw new AppError('DEVICE_IN_USE', 'This attached ADC lease already has a session.');
-        attachedOwner = leaseId;
+        source.owner = leaseId;
         control.rented(handle);
-        const key = reconciliationKey(leaseId);
-        rental?.beforeCreate(key);
-        access = config.access;
+        rental?.beforeCreate(reconciliationKey(leaseId));
+        access = source.access;
       } else {
-        access = await rent(handle, tv, rental, control);
+        access = await rent(source, handle, allocation, control);
       }
       const tunnel = await connectAdb(access, env, signal);
       if (signal.aborted) {
         await tunnel.close();
         signal.throwIfAborted();
       }
-      tunnels.set(leaseId, tunnel);
-      deviceLeases.set(tunnel.serial, leaseId);
+      connections.set(leaseId, { tunnel });
       const device: DeviceInfo = {
         platform: 'android',
         kind: 'device',
@@ -132,7 +132,7 @@ export function createRegistration(
         target: tv ? 'tv' : 'mobile',
       };
       const terminal = () => {
-        endedTunnels.add(leaseId);
+        endedTunnels.set(leaseId, tunnel.serial);
         void table.release(leaseId).catch(() => {});
       };
       tunnel.closed.addEventListener('abort', terminal, { once: true });
@@ -140,13 +140,12 @@ export function createRegistration(
         throw new AppError('DEVICE_NOT_FOUND', 'ADC tunnel closed.', {
           reason: LEASE_REASONS.connectionClosed.reason,
         });
-      // Public calls reach this lease only while it is live, never a later lease that reuses the
-      // serial. The route's teardown keeps this tunnel's own socket, because the table stops answering
-      // for a lease before the driver stops it.
+      // The table stops answering for a lease before the driver stops it, so teardown needs
+      // this tunnel's own socket. Public calls still check the lease even if the serial is reused.
       const route = android.createAdbRoute({
         teardown: createAdbProvider(device.id, () => tunnel.socketSpec, env).exec,
       });
-      routes.set(leaseId, route);
+      connections.set(leaseId, { tunnel, route });
       const adb = createAdbProvider(device.id, () => liveSocketSpec(leaseId), env, route);
       const session: AdcSession = {
         leaseId,
@@ -157,30 +156,29 @@ export function createRegistration(
       };
       return { status: 'ready', session, handle };
     },
-    async stop(handle) {
-      const tunnel = tunnels.get(handle.leaseId);
-      const route = routes.get(handle.leaseId);
-      routes.delete(handle.leaseId);
-      // The helper retires through the tunnel before the booking ends; a close that cannot reach the
-      // device reports the release as uncertain and the lease still ends.
-      if (route) await android.closeAdbRoute(route).catch(() => {});
-      try {
-        if (client && handle.adcId) await client.end(handle.adcId);
-      } finally {
-        if (tunnel) {
-          deviceLeases.delete(tunnel.serial);
-          await tunnel.close();
-          tunnels.delete(handle.leaseId);
-        }
-        if (attachedOwner === handle.leaseId) attachedOwner = undefined;
+    async stop({ leaseId, adcId }) {
+      const connection = connections.get(leaseId);
+      // Retire the helper once, while the tunnel is live, even if ending the booking needs a retry.
+      if (connection?.route) {
+        const { route } = connection;
+        delete connection.route;
+        await android.closeAdbRoute(route).catch(() => {});
       }
-      submitted.delete(handle.leaseId);
+      try {
+        if (source.kind === 'direct' && adcId) await source.client.end(adcId);
+      } finally {
+        if (connection) {
+          await connection.tunnel.close();
+          connections.delete(leaseId);
+        }
+        if (source.kind === 'attached' && source.owner === leaseId) delete source.owner;
+      }
+      if (source.kind === 'direct') source.submitted.delete(leaseId);
     },
-    handleKey: (handle) => handle.leaseId,
+    handleKey: ({ leaseId }) => leaseId,
     async findByLease({ leaseId }) {
-      if (!client || !submitted.has(leaseId)) return { leaseId };
-      const key = reconciliationKey(leaseId);
-      const adcId = await client.find(key);
+      if (source.kind === 'attached' || !source.submitted.has(leaseId)) return { leaseId };
+      const adcId = await source.client.find(reconciliationKey(leaseId));
       if (!adcId)
         throw new AppError('COMMAND_FAILED', 'ADC has not confirmed the booking outcome.');
       return { leaseId, adcId };
@@ -190,11 +188,9 @@ export function createRegistration(
     gaveUp: () => new AppError('COMMAND_FAILED', 'ADC allocation was canceled or timed out.'),
     cleanupPending: () => new AppError('COMMAND_FAILED', 'ADC lease cleanup is still pending.'),
   });
-  const principal = config.kind === 'direct' ? config.key : config.access.token;
-  const origin = config.kind === 'direct' ? config.origin.origin : config.access.url.href;
   const instance = providerRuntimeInstance('adc', [
-    ['credential', principal],
-    ['endpoint', origin],
+    ['credential', config.kind === 'direct' ? config.key : config.access.token],
+    ['endpoint', config.kind === 'direct' ? config.origin.origin : config.access.url.href],
   ]);
   function liveSocketSpec(leaseId: string): string {
     const session = table.live(leaseId);
@@ -204,9 +200,18 @@ export function createRegistration(
       });
     return session.socketSpec;
   }
+  function issuedLease(device: DeviceInfo) {
+    const issued = issuedDevices.get(device.id);
+    if (!issued || device.platform !== 'android' || issued.target !== device.target)
+      return undefined;
+    return issued.leaseId;
+  }
+  function liveSessionFor(device: DeviceInfo) {
+    const leaseId = issuedLease(device);
+    return leaseId === undefined ? undefined : table.live(leaseId);
+  }
   function sessionFor(device: DeviceInfo) {
-    const leaseId = deviceLeases.get(device.id);
-    const session = leaseId && table.live(leaseId);
+    const session = liveSessionFor(device);
     if (!session)
       throw new AppError('DEVICE_NOT_FOUND', 'ADC lease is closed.', {
         reason: LEASE_REASONS.connectionClosed.reason,
@@ -242,19 +247,24 @@ export function createRegistration(
             },
           },
         );
+        // A dropped tunnel ends the live session before the daemon releases its device identity.
+        issuedDevices.set(session.device.id, {
+          leaseId: session.leaseId,
+          target: session.device.target,
+        });
         return { device: session.device };
       },
       async recoverRental(lease, identity, recordInstance) {
         if (lease.leaseProvider !== 'adc') return false;
-        if (!client) return true;
+        if (source.kind === 'attached') return true;
         let id = identity.instanceId;
         if (!id) {
           if (!identity.reconciliationKey) return false;
-          id = await client.find(identity.reconciliationKey);
+          id = await source.client.find(identity.reconciliationKey);
           if (!id) return false;
           recordInstance(id);
         }
-        await client.end(id);
+        await source.client.end(id);
         return true;
       },
       async heartbeat(lease) {
@@ -264,7 +274,11 @@ export function createRegistration(
       async release(lease) {
         if (lease.leaseProvider !== 'adc') return undefined;
         try {
-          await table.release(lease.leaseId);
+          const released = await table.release(lease.leaseId);
+          const serial = released?.session?.device.id ?? endedTunnels.get(lease.leaseId);
+          if (serial !== undefined && issuedDevices.get(serial)?.leaseId === lease.leaseId) {
+            issuedDevices.delete(serial);
+          }
           endedTunnels.delete(lease.leaseId);
           return { release: 'confirmed' };
         } catch (error) {
@@ -283,11 +297,13 @@ export function createRegistration(
       return android.createLeaseInteractor(device, adb, runner);
     },
     ownsDevice(device) {
-      const leaseId = deviceLeases.get(device.id);
-      if (!leaseId || device.platform !== 'android') return false;
-      return table.live(leaseId)?.device.target === device.target;
+      return issuedLease(device) !== undefined;
     },
-    shutdown: () => table.shutdown(),
+    async shutdown() {
+      await table.shutdown();
+      issuedDevices.clear();
+      endedTunnels.clear();
+    },
   };
   return {
     runtime,
@@ -295,7 +311,15 @@ export function createRegistration(
       owner,
       async loadRuntime(host: PlatformRuntimeHost) {
         const { createPlatformOwner } = await import('./platform.ts');
-        return createPlatformOwner(owner, runtime, host, android, sessionFor);
+        return createPlatformOwner(
+          owner,
+          runtime,
+          host,
+          android,
+          sessionFor,
+          liveSessionFor,
+          issuedLease,
+        );
       },
     },
   };
