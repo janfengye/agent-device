@@ -571,6 +571,9 @@ struct DataPayload: Codable {
   /// positive evidence and `unknown` otherwise; `absent` belongs to a producer that can read window
   /// structure, and a tier that classified nothing publishes no key at all.
   var presentedSurface: PresentedSurface?
+  /// True when the post-alert physical-iOS probe saw SpringBoard owning central screen points over
+  /// a full-screen session app. Disclosure only: the app tree remains intact.
+  var springboardOverlay: Bool? = nil
   /// The keyboard band this capture measured, when the tier that answered reads keyboards at all
   /// (#2660). Absent means the query-sweep or private-AX tier answered, and the daemon's tap guard
   /// keeps deriving the band from the tree.
@@ -670,6 +673,11 @@ struct TouchReceiverVirtualContainerPayload: Codable, Equatable {
   let identifier: String
   let rect: SnapshotRect
 
+  init(identifier: String, rect: SnapshotRect) {
+    self.identifier = identifier
+    self.rect = rect
+  }
+
   init?(_ entry: [String: Any]) {
     guard let identifier = entry["identifier"] as? String,
       !identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -686,6 +694,18 @@ struct TouchReceiverElementPayload: Codable, Equatable {
   let label: String?
   let rect: SnapshotRect
   let virtualContainer: TouchReceiverVirtualContainerPayload?
+
+  init(
+    identifier: String?,
+    label: String?,
+    rect: SnapshotRect,
+    virtualContainer: TouchReceiverVirtualContainerPayload? = nil
+  ) {
+    self.identifier = identifier
+    self.label = label
+    self.rect = rect
+    self.virtualContainer = virtualContainer
+  }
 
   init?(_ entry: [String: Any]) {
     guard let rect = decodeTouchReceiverRect(entry["rect"]) else { return nil }

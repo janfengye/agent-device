@@ -147,6 +147,18 @@ its process at `open`. Plain `close` stops the process this daemon launched. If 
 has exited and left an orphaned instance, use `daemon stop --clean` to quit its owned instances. For manual recovery, run `ANDROID_CLI_APKSIM=1 android apksim -- ctl demo quit`
 with your instance name.
 
+If another process already runs the app on the instance, a plain `open <package>` attaches to it
+without a restart. Then `open <url>` and `open <package> <url>` deliver links to it. Before that,
+`open <package> <url>` fails with `DEVICE_IN_USE` and sends nothing. A URL alone cannot attach.
+`close` of that session and `daemon stop` leave the app running. While attached, `install`,
+`reinstall`, `--relaunch`, launch arguments and other packages fail with `DEVICE_IN_USE`.
+If its owner restarts the app, interactions that use the old attachment fail with reason
+`android_apksim_attachment_stale`. Run `open <package>` again to attach to the restarted app. While the app is stopped, `open` fails with the retriable reason
+`android_apksim_attached_app_stopped` and starts no second copy. To launch the app with Agent Device
+instead, `close` the session first.
+An app that another agent-device daemon launched, or is launching, stays with that daemon, so `open`
+fails with `DEVICE_IN_USE`.
+
 Use `install` with a local APK, then `open` with its package name. To reset one app, use
 `reinstall <package> <apk>` or add `--launch-args=--fresh` to `open`. Launches default to
 headless. Add `--launch-args=--window` for a window or `--launch-args=--profile=tablet`
@@ -164,7 +176,9 @@ agent-device open dev.example --platform android --serial apksim:demo --session 
 ```
 
 Use `open <package> <url>` to open a link. After the app is open, `open <url>` is enough.
-A running app receives the link without a restart. If the app is not running, the link starts it.
+A running app that Agent Device launched or attached to receives the link without a restart. If no app
+runs on the instance and the session is not attached, `open <package> <url>` starts it. If an attached app
+is stopped, wait for its owner to restart it, then attach again.
 Agent Device opens the link only in that app, never in a browser on your Mac.
 If the app has no activity for the link, `open` fails with reason `android_apksim_link_not_opened`.
 Intent extras cannot be combined with a link, and `open` returns `INVALID_ARGS` for them.
@@ -181,7 +195,8 @@ Use `settings appearance light|dark|toggle` to change the color mode.
 The command waits up to two seconds for the app to redraw.
 If the app is still redrawing then, the command succeeds with the message `The app has not finished redrawing.`
 Take a snapshot after it to check the screen.
-The mode returns to the default whenever the app process restarts: after `close`, `open --relaunch`, or `open` with `--launch-args` or `--activity`.
+The mode returns to the default whenever the app process restarts. For an app that Agent Device launched, that is after `close`, `open --relaunch`, or `open` with `--launch-args` or `--activity`.
+An attached app keeps the mode after `close`, until its owner restarts it.
 An app that sets its own theme ignores it.
 Other settings return `UNSUPPORTED_OPERATION`. Device features such as fingerprint simulation and screen recording
 return `UNSUPPORTED_OPERATION`.
@@ -193,13 +208,15 @@ Agent Device leaves out the two simulator log tags, `droidsim-ctl` and `droidsim
 The app can still log that text itself.
 `network dump` is not available on apksim.
 
-After the app crashes, commands fail with reason `android_apksim_app_crashed`.
+After an app that Agent Device launched crashes, commands fail with reason `android_apksim_app_crashed`.
 The hint and `details.crashReportPath` name the crash report, and `logs doctor` shows the same path.
 Later commands name only the crash of the app that the last successful `open` started.
 If an `open` fails because the app crashed, only that `open` names the report.
 The report holds stack traces and the last log lines, which can include text you typed.
 If `logs start` ran before the crash, `logs read` also shows the stack trace of a Java crash.
 Run `open <package>` to start the app again.
+After an attached app crashes, interactions fail with reason `android_apksim_control_unavailable`.
+Agent Device does not name a crash report for that app.
 
 Device claims and the daemon:
 
@@ -327,7 +344,7 @@ Exact behavior: `agent-device help close`.
 - `open --wait <ms>` waits for a device that another session holds. A claim held by another workspace is not waited for: `open` returns the recovery command at once. `install` and `reinstall` never wait.
 - If an app on an iOS simulator shows an empty accessibility tree after an earlier XCTest session, run `open <app> --relaunch`, which prints a fresh snapshot.
 - On iOS simulators, `open` marks the keyboard's swipe-typing introduction and multilingual keyboard tip as shown before it launches the app, so neither sheet covers the keyboard on the first text entry. A failed write is logged and does not stop the launch.
-- From the project directory, run `agent-device open com.example.app --metro-port 8085`. The client checks the local server’s `/status` and `X-React-Native-Project-Root`. Android USB devices, emulators and Limrun Android use ADB reverse. Limrun iOS uses one destination tunnel without inspection. The app connects to `localhost:8085`. A detected Expo development client receives a launch URL. Bare React Native apps receive the server setting. On an Android device where `run-as` cannot drop privileges for any app, only `--metro-port 8081` works: the app uses its default port, no setting is written, and JSON output adds `data.metroPreferencesNotWritten`. Other ports fail with `UNSUPPORTED_OPERATION` and reason `android_run_as_unavailable`. A successful forward adds `data.metroForwardedPort` to JSON output. Use `--no-metro-reverse` to keep local verification and manage routing yourself. An explicit `--metro-host` or `--bundle-url` bypasses automatic forwarding.
+- From the project directory, run `agent-device open com.example.app --metro-port 8085`. The client checks the local server’s `/status` and `X-React-Native-Project-Root`. Android USB devices, emulators and Limrun Android use ADB reverse. Limrun iOS uses one destination tunnel without inspection. The app connects to `localhost:8085`. A detected Expo development client receives a launch URL. Bare React Native apps receive the server setting. On an Android device where `run-as` cannot drop privileges for any app, start the forward with `--metro-port 8081`. A later `open` in the same session can reuse that active forward without repeating the flag. Both use the default port, skip the settings write and report `data.metroPreferencesNotWritten`. Other ports fail with `UNSUPPORTED_OPERATION` and reason `android_run_as_unavailable`. A successful forward adds `data.metroForwardedPort` to JSON output. Use `--no-metro-reverse` to keep local verification and manage routing yourself. An explicit `--metro-host` or `--bundle-url` bypasses automatic forwarding.
 - Android React Native: `open --relaunch` needs an installed package name, not an APK path. For Metro-served JS changes, run `metro reload` instead.
 - `--metro-host`, `--metro-port`, `--bundle-url`, and `--launch-url` apply to the app that `open` opens. A later `open` without these flags applies them again only when it opens the same app. It opens another app, such as a system app, without them. An `open` that passes these flags for another app also removes the earlier hints from the app an earlier `open` applied them to.
 - An `open` that launches a stopped Android emulator and then fails without publishing a session settles that launch only once discovery named the emulator’s serial: the failed open then attempts to stop it, so a later `close` never learns the failed `open` booted it. The stop itself is attempted within 3 seconds after the failure. The failed open's own error stays the reported error and carries `error.details.failedOpenEmulatorCleanup`: `stopped`, `kept_running` with `failedOpenEmulatorCleanupReason` (`daemon-policy-denied` when [daemon policy](/docs/remote-proxy#restrict-what-clients-can-do) denies `device-shutdown`, `device-in-use` when another session or claim took the booted device, or is in the middle of taking it, `no-process-identity` when the launch's start time could not be read), or `not_confirmed`. An emulator that was already running is never stopped. While the emulator is still booting, the failure's reason decides instead and no `failedOpenEmulatorCleanup` is reported: a boot that ran out its `--timeout` leaves the emulator booting, as above. A failure after discovery named the emulator — such as a boot probe that failed inside the budget — stops the process the boot launched under the claim-lock check below; a failure or cancellation before discovery named the serial keeps the emulator running, because there is no ownership to check, and the `android_emulator_launch_stop_deferred` diagnostic records the deferral. That emulator outlives this failed request, which keeps no session for it, so the request's `close` cannot stop it — and another client may have claimed the device in the meantime. After checking that no other session or claim holds it, stop it manually — from its emulator window, or by its serial, which `agent-device devices` lists once the emulator is visible. On every route that readies an Android emulator, that stop happens only after checking, under the device's claim lock, that no other session or claim owns the emulator. A launch another client took between the launch and the failure is left running: that client is using it. The emulator is signaled only while the recorded start time and the launched AVD still name the process, and a launch is reported stopped only on that proof; a launch the check kept, the stop could not confirm, or ownership could not be answered for is recorded in the `android_emulator_launch_stop` diagnostic with its outcome (`kept_running` or `not_confirmed`) and, when kept, the reason (`device-in-use`, `daemon-policy-denied`, or `ownership-unanswered`). A boot failure on a daemon whose policy denies `device-shutdown` leaves that process running too.
@@ -2822,7 +2839,7 @@ Run `proxy` on the machine that can reach the simulator, emulator, or device, an
 
 `connect cloud` books a hosted iOS or Android device through [DeviceRouter](https://agent-device.dev/router). Add `--vendor <id>` to use only that provider. Otherwise, DeviceRouter tries matching providers from lowest to highest price per minute. DeviceRouter is in paid Early Access; see [Device clouds](/docs/device-clouds#devicerouter) for the setup. Every DeviceRouter device is a simulator or an emulator, and each provider offers its own capabilities.
 
-After sign-in, `connect cloud` installs `@agent-device/router`, which adds the ADC, Limrun, Revyl and run.cloud plugins, whenever one of them is missing, and prints one progress line on stderr. If the install fails, it prints the command to run on stderr and books from the providers agent-device supports natively. Copy that command as printed: a source build adds a release tag to it. The JSON output does not change.
+After sign-in, `connect cloud` installs `@agent-device/router`, which adds the ADC, Limrun, Revyl and run.cloud plugins, whenever one of them is missing, and prints one progress line on stderr. If the install fails, it prints the command to run on stderr and books from the providers agent-device supports natively. Copy that command as printed: a source build adds a release tag to it. When the cloud service reports cheaper offers skipped for a missing plugin, `--json` can include `data.cheaperOffers` with `vendor`, `requiredPackage` and `usdPerMinute` for each offer.
 
 Run `agent-device connect list` to compare prices per minute, capabilities, live view support, and availability by vendor and platform. Add `--json` to get the vendor array in `data`. Sign in with `agent-device auth login` or set your cloud API key first. Rows from a newer server also carry `usdMicrosPerMinute` (integer micro-USD per minute) and `minMinutes` (the shortest session). `available` means the vendor is configured and enabled. It does not check capacity.
 
@@ -2849,6 +2866,8 @@ Use `--max-usd <decimal>` to cap what the session can charge, for example `--max
 One budget of 300 seconds covers the connect for every vendor, paid or owner pool. It starts after sign-in succeeds, so the time you spend signing in is not included. It covers the vendor's platform lookup, the connection lock, allocation, the lease, the device readiness check, and publication. A new booking pauses the budget for the account readiness check and any wait for the account, then resumes with the time that is left. The hosted broker applies each provider's own, shorter allocation limit. A session that ends earlier ends the budget at its deadline.
 
 While `connect` waits, it prints progress on stderr: `allocating`, `waiting on rate limit`, `waiting for lease`, and `checking device`. The session deadline appears when the cloud service reports it. With `--json`, stdout contains one result when the command finishes. A ready result has `ready: true` and `readyElapsedMs`, the milliseconds from sign-in to the device reply. The result also has `timings`, one `{stage, ms}` entry per client stage that ran: `auth`, `lock`, `cleanup`, `plugins`, `create` (the create request and the device grant), `renewal`, `attach`, `lease` (with the first connection to the hosted daemon), `probe`, and `commit`. Entries follow the order in which each stage first ran. A stage that runs again, such as the probe after a credential renewal, adds its time to its first entry. A stage that did not run has no entry. A failed connect logs its stages with `--debug`. `--verbose` prints the same timings in human output. The readiness receipt that `connect` sends to the cloud session API after the result carries these timings, except that `commit` is counted only up to the moment the receipt is built, so it can be lower than in the result. A later retry of that receipt sends them unchanged. `--debug` also logs the time of the receipt itself. When the granted device's model or OS version is known, the human output prints it on a `Device:` line, and the JSON result has `grantedDevice` with whichever of `model` and `osVersion` is known. Without a lease, `model` is the model or name that the hosted daemon lists for the attached device. A lease that names no device reports none.
+
+Save the first `connect cloud --json` result if you need the booking details. The optional `data.metro.mechanism` names the route to Metro. Check `data.metro.prepared` separately to see whether the client prepared Metro. Repeating the same command checks the existing device again and omits both booking hints.
 
 To cancel a new pending booking during allocation or the first device check, run `agent-device disconnect --session <name>` in another terminal. Use the same state directory, cloud API origin and original API key or CLI login account. A bare `disconnect` cancels a pending `default` booking. During sign-in or the account readiness check, press Ctrl-C in the original terminal. No device has been booked yet. If you repeat `connect` for an existing booking, `disconnect` does not interrupt that check and can end the booking after `connect` succeeds.
 
