@@ -1,8 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { keepLeaseDuring } from '@agent-device/daemon-client';
 import { shellQuoteIfNeeded } from '@agent-device/kernel/device-shell';
 import type { CliFlags } from '@agent-device/contracts/command';
 import type { HostEnvironment } from '@agent-device/kernel/source-value';
 import type { AgentDeviceClient } from '@agent-device/command-surface';
+import { asAppError } from '@agent-device/kernel/errors';
+import { writeStderr } from '../process-exit.ts';
+import { startBuildTimings } from './build-timings.ts';
 import { approvedBuild, checkBuildPlatform } from './build-run.ts';
 import { type Preview, withBuildSource } from './build-source.ts';
 import { writeCommandOutput } from './shared.ts';
@@ -35,16 +40,50 @@ async function withBuildSignal(work: (signal: AbortSignal) => Promise<void>) {
 export function sendBuild(host: HostEnvironment, flags: CliFlags, client: AgentDeviceClient) {
   return withBuildSignal(async (signal) => {
     const extra = flags.sendFile ?? [];
-    const data = await withBuildSource(host, extra, signal, (preview, dir, cleanup) => {
-      const message = `Approved ${summary(preview, flags.builder).total}. ${warning}`;
-      return approvedBuild(flags, host.env, preview, dir, signal, client, message, cleanup);
+    const { leaseId } = flags;
+    const renew = leaseId
+      ? (signal: AbortSignal) =>
+          client.leases.heartbeat({
+            leaseId,
+            session: flags.session,
+            requestId: randomUUID(),
+            signal,
+          })
+      : undefined;
+    const clock = startBuildTimings();
+    const result = await keepLeaseDuring(signal, renew, () =>
+      withBuildSource(
+        host,
+        extra,
+        signal,
+        (preview, sourceDir, cleanup) =>
+          approvedBuild({
+            flags,
+            env: host.env,
+            preview,
+            sourceDir,
+            signal,
+            client,
+            approval: `Approved ${summary(preview, flags.builder).total}. ${warning}`,
+            cleanup,
+            timings: clock,
+          }).finally(clock.end),
+        clock.end,
+      ),
+    ).catch((error: unknown) => {
+      const failure = asAppError(error);
+      failure.details = { ...failure.details, timings: clock.entries() };
+      throw failure;
     });
-    const { buildId, bundleId, session } = data;
-    await writeCommandOutput(
-      flags,
-      data,
-      () => `Build ${buildId} confirmed ${bundleId} in ${session}.`,
-    );
+    const data = { ...result, timings: clock.entries() };
+    if (!flags.json) writeStderr(clock.summary() + '\n');
+    await writeCommandOutput(flags, data, () => {
+      if (data.stage === 'built')
+        return `Build ${data.buildId} finished. ${data.message} Saved ${data.artifactPath}\nAfter connecting, run this command. Add --session <name> for a named connection.\n${data.installCommand}`;
+      return data.stage === 'opened'
+        ? `Build ${data.buildId}. ${data.message}`
+        : `Build ${data.buildId} confirmed ${data.bundleId} in ${data.session}.`;
+    });
   });
 }
 

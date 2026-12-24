@@ -6,7 +6,7 @@ import type { RuntimeOperationName } from '@agent-device/contracts/runtime-opera
 import type { ReasonTable } from '@agent-device/kernel/errors';
 import type { CliFlags } from '@agent-device/contracts/command';
 import type { ProviderRuntimeFacets } from '@agent-device/contracts/device';
-import type { AttachmentInput } from '@agent-device/contracts/hosted-attachment';
+import type { AttachmentInput, CloudPlatform } from '@agent-device/contracts/hosted-attachment';
 import type { PluginDormancy } from '@agent-device/contracts/plugin-inventory';
 import type {
   ConnectionProviderCapabilities,
@@ -144,6 +144,11 @@ export type HostedAttachmentSupport = Readonly<{
    */
   attachMode?: 'direct';
   /**
+   * The platforms this provider can attach. Without it, core offers the plugin for `ios` and
+   * `android` only.
+   */
+  platforms?: readonly CloudPlatform[];
+  /**
    * Validates the input without I/O and returns the facts core cannot read from the booking: the
    * target, and `assignment`, a stable identity of the assigned device built from nonsecret `data`.
    * A renewal must answer with the same assignment. Throw a typed error for input this provider
@@ -168,15 +173,29 @@ export type BuildRequest = Readonly<{
   platform: 'ios';
   target?: string;
   configuration?: 'debug' | 'release';
-  /** The vendor must enforce this hard limit even if the client loses contact. */
+  /**
+   * The vendor must enforce this limit on the build even if the client loses contact.
+   * Queueing and preparation may add time.
+   */
   maxMinutes: number;
   outDir: string;
 }>;
 
+export const BUILDER_STAGES = [
+  'uploading',
+  'queued',
+  'preparing',
+  'compiling',
+  'downloading',
+] as const;
+
 export type BuildContext = Readonly<{
   /** Only the explicitly selected account key, under AGENT_DEVICE_BUILD_KEY. */
   env: Readonly<Record<string, string | undefined>>;
+  /** After abort the CLI waits up to 10 seconds for the builder to stop compute and report ended(). */
   signal: AbortSignal;
+  /** End the previous stage. Supply a name to start the next observed stage. */
+  stage?(name?: (typeof BUILDER_STAGES)[number]): void;
   /** Report progress and retained files separately from compute. Never log credentials. */
   log(line: string): void;
   /** Report the vendor identity once, including while queued. */

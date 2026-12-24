@@ -338,6 +338,7 @@ Exact behavior: `agent-device help close`.
 
 - `open <app>`, `open <url>`, `open <app> <url>`, and `open --surface <surface>` return the interactive snapshot of the opened screen, as `snapshot -i` prints it. This includes a reopen, an app switch, and `--relaunch`. Pass `--no-snapshot` (`snapshot: false` in MCP and the Node client) when you discard the tree. An `open` with no target sets up the device and session only.
 - If the initial capture fails, `open` still succeeds and reports `initialSnapshotError` and a warning. When the platform confirms the app stopped, `initialSnapshotError.details.reason` is `app_exited_after_launch`. On Android 11 or later, `open` also reports this reason, without a snapshot, when the capture does not show the app and the system recorded that this launch ended. Follow any diagnostic command in the warning. An exit alone does not prove a crash. If the app is running or its state is unknown, retry with `snapshot -i`.
+- On Android, `open <package>` starts the activity that Android's launch intent names: the `INFO` activity if the app has one, else its first `LAUNCHER` activity. On TV, the first `LEANBACK_LAUNCHER` activity comes first. It does not show the app chooser. The result names the app's other launcher activities (`otherLauncherActivities`); open one with `--activity`. On a device that cannot list activities, such as Android 6, `open` launches the package and Android picks the activity.
 - `open <url>` opens deep links on Android and iOS, and `open <app> <url>` opens a deep link in that app on iOS. For macOS, see [Desktop targets](#desktop-targets).
 - On iOS devices, `http(s)://` URLs open in Safari when no app is active. Custom-scheme URLs need an active app.
 - Remote daemons refuse `file:` URLs with `REMOTE_HOST_INPUT_DENIED`. Serve local content over HTTP(S) instead.
@@ -1746,7 +1747,7 @@ agent-device build [--platform apple|android|harmonyos|vega|linux|web|ios|macos]
 | `--builder <id>` | build: select an installed provider by id |
 | `--scheme <name>` | build: Xcode scheme |
 | `--configuration debug\|release` | build: choose a configuration when the project needs one |
-| `--max-build-minutes <n>` | build: require a vendor-enforced time limit in minutes |
+| `--max-build-minutes <n>` | build: set the vendor-enforced build limit in minutes. Queueing and preparation may add time |
 | `--build-key-env <name>` | build: name the environment variable holding the build account key |
 | `--send-source` | build: approve uploading the staged source and starting a billable build |
 | `--send-file <path>` | build: include one exact repository-relative path, even if ignored or sensitive (repeatable) |
@@ -1757,17 +1758,28 @@ Exact behavior: `agent-device help build`.
 
 Use `--builder` to preview a destination offline. See [Build an iOS app with Limrun](/docs/limrun#build-an-ios-app) for an example. The secret check looks at file names only.
 
-For a paid build, pass the name of the build account key variable with `--build-key-env`. Device credentials do not select the build account. Select a booted iOS simulator with `--session`, `--device` or `--udid`. With `--send-source`, the CLI stages the current working files again, checks support for install and prepare, and sends that copy. It never books a simulator.
+For a paid build, pass the name of the build account key variable with `--build-key-env`. Device credentials do not select the build account. With `--send-source`, the CLI stages the working files again and tells you before upload whether it will install the app. It never books a simulator.
+
+If you select a device, target, simulator set, session (including `AGENT_DEVICE_SESSION`), daemon, saved connection or lease, the CLI requires a booted iOS simulator with `install`, `open` and `snapshot`. If it cannot use that target, it stops before upload. With no selection, it checks for booted iPhone and iPad simulators. If several match, select one explicitly. If a booted simulator lacks a required command, the CLI stops before upload.
+
+For hosted devices, **build first, then connect and install**. This avoids paying for an idle simulator during compilation. With no selection and no booted iPhone or iPad simulator, the build succeeds with `data.stage` set to `built`. The app stays in a private folder without being installed or opened. After connecting, run the printed install command. Add `--session <name>` for a named connection. In JSON, use `data.artifactPath` and `data.installCommand`. Remove the file when you finish.
 
 If the plugin store or a module registered for the builder fails to load, `build_plugin_load_failed` includes the load error and any available repair instructions. If the CLI cannot read a selected catalog plugin’s `package.json`, it reports `plugin-unavailable`. Run `agent-device plugins list --json` to inspect the installed plugins. If a loaded plugin lacks build support, update it or choose another builder.
 
-Limrun iOS simulators support `prepare`. Revyl iOS simulators do not. For hosted verification, connect to a Limrun iOS simulator and pass its `--session`. For local verification, use a separate local session with `--session` and select a booted simulator with `--udid`. A device selector cannot override a hosted session.
+For a hosted simulator, pass its `--session`. For a local simulator, use a separate local session with `--session` and select a booted simulator with `--udid`. A device selector cannot override a hosted session.
 
-Install checks the download and returns the bundle ID to open. The first snapshot must succeed without activating the target. The CLI then prepares the iOS runner. Only a runner report of `runningForeground` for the same bundle in the same session confirms success. A system sheet the app opens, such as a web sign-in, counts as success if the app remains in the foreground.
+The CLI renews an existing daemon lease from source staging through verification. A vendor can still end an idle simulator during a long build. Hosted Limrun and Revyl simulators can expire after five idle minutes. If renewal fails, the build continues and the CLI still tries to install the download. If the device is gone, `build_lease_lost` names the saved file. Run `agent-device disconnect` in that session, then connect again and run the printed install command.
 
-If install or verification fails or you cancel during those steps, the CLI keeps the download in a private folder. Check the file before you retry with the printed `agent-device install` command. Remove it when you finish. With `--json`, read `error.details.stage`, `error.details.artifactPath` and `error.hint`. Success reports `data.stage` as `confirmed` and removes the download.
+While the builder runs, press Ctrl-C to stop renewing the lease and request build cancellation. The CLI waits up to 10 seconds for confirmation. Press Ctrl-C again to stop waiting. The job may still be running if you leave before confirmation. If the builder returns the app during the wait, the cancellation error includes the saved path and install command.
 
-A confirmed app can still have a job warning. Check the build and job IDs before retrying. The vendor enforces `--max-build-minutes` even if contact is lost. A lost create reply leaves `error.details.job.state` as `unknown` until the job ID is known. Only a definite refusal reports `not-started`. Warnings about retained files are separate from compute status.
+When a simulator is available, install checks the download and returns the bundle ID to open. The first snapshot must succeed without activating the target. The simulator’s reported capabilities determine the result in `data.stage`:
+
+- `confirmed` — On simulators that support `prepare`, including Limrun iOS, the CLI starts the iOS runner. It must report `runningForeground` for the same bundle in the same session. A system sheet the app opens, such as a web sign-in, is fine if the app remains in the foreground. A failed runner check fails verification.
+- `opened` — On simulators without `prepare`, including Revyl iOS, the app was installed and opened. The device cannot confirm that it stays in the foreground.
+
+If install or verification fails or you cancel during those steps, the CLI keeps the download in a private folder. Check the file before you retry with the printed `agent-device install` command. Remove it when you finish. With `--json`, read `error.details.stage`, `error.details.artifactPath` and `error.hint`. The CLI removes the download after `opened` or `confirmed`.
+
+A successful build can still have a job warning. Check the build and job IDs before retrying. The vendor enforces `--max-build-minutes` on the build even if contact is lost. Some builders take additional time for queueing and preparation. A lost create reply leaves `error.details.job.state` as `unknown` until the job ID is known. Only a definite refusal reports `not-started`. Warnings about retained files are separate from compute status.
 
 Run `build` inside a Git working tree. For example, use `agent-device build --send-file ios/LocalSettings.plist --send-file assets/local.png --json` to include two local files. The preview shows edited files, files you name with `--send-file`, omissions and totals. Text shows a count for missing files and up to 20 paths per other omission reason. Explicitly included untracked files count as edited. Use `--json` for the full list. If the preview cannot remove its temporary copy, a warning names the folder. The preview runs locally. It uploads nothing and incurs no charges.
 
@@ -1777,6 +1789,12 @@ Run `build` inside a Git working tree. For example, use `agent-device build --se
 - The preview omits likely secrets even when tracked. The case-insensitive filename check covers `.env`, `.env.*`, `.envrc`, `*.env`, `credentials.json`, `.npmrc`, `.netrc`, `id_rsa`, `id_ecdsa`, `id_ed25519` and the extensions `.pem`, `.key`, `.p8`, `.p12`, `.pfx`, `.mobileprovision`, `.keystore` and `.jks`. `GoogleService-Info.plist` and `google-services.json` follow the ordinary tracking rules. Review all files for secrets. The check uses names only. A project `.npmrc` can contain a registry token.
 - Links need a target in the staged tree. A link outside the repository, a submodule or a selected Git LFS pointer stops the preview. For pointers, run `git lfs pull` and retry.
 - With `--json`, `data.files` lists each path, byte count, edit status and link target when applicable. `data.omitted` gives each omitted tracked path and its reason (`secret`, `missing`, `hidden-edits` or `target-omitted`).
+
+### Build timings
+
+After a successful build, the CLI shows the total elapsed time and the two longest measured stages. With `--json`, read `data.timings` on success or `error.details.timings` after a failure or cancellation. A stage that was running when the command stopped counts up to that moment. Time between stages contributes only to the total. Timings stay on your machine.
+
+Each entry has a `stage` and a duration in whole milliseconds, for example `{"stage":"compiling","ms":18500}`. The CLI measures `staging`, `installing` and `opening`. Only simulators with `prepare` run `verifying`. Builders can report `queued`, `preparing`, `uploading`, `compiling` and `downloading`. Stages appear in the order they first ran. Repeated stages add to their first entry. Unreported stages are absent, so the entries can add up to less than the total.
 
 ## App install (in-place)
 
@@ -1811,6 +1829,7 @@ agent-device install ./build/entry-default-signed.hap --platform harmonyos
 
 - `install <app> <path>` installs without uninstalling first and keeps app data where the platform allows. Use it for upgrade flows.
 - It supports Android devices and emulators, iOS simulators, CoreDevice iOS devices, and HarmonyOS devices. On xctrace-only devices, install the app with Xcode before you open it by bundle ID.
+- On iOS, the provider’s bundle ID takes precedence. If the provider omits it, the daemon tries to read `CFBundleIdentifier` from the local or uploaded app. An unreadable identity does not undo a successful install.
 - Formats: Android `.apk`/`.aab`, iOS `.app`/`.ipa`, HarmonyOS `.hap`. For an `.ipa` with several app bundles, `<app>` picks one by bundle id or name.
 - `.aab` needs `bundletool` in `PATH`, or `AGENT_DEVICE_BUNDLETOOL_JAR=<absolute-path-to-bundletool-all.jar>` with `java` in `PATH`.
 - Remote daemons upload local app files for you. Prefix the path with `remote:` to use a path on the daemon host. A public remote daemon refuses host paths with `REMOTE_HOST_INPUT_DENIED`.
@@ -2889,9 +2908,9 @@ Run `proxy` on the machine that can reach the simulator, emulator, or device, an
 
 ## Rent a cloud device
 
-`connect cloud` books a hosted iOS or Android device through [DeviceRouter](https://agent-device.dev/router). Add `--vendor <id>` to use only that provider. Otherwise, DeviceRouter tries matching providers from lowest to highest price per minute. DeviceRouter is in paid Early Access; see [Device clouds](/docs/device-clouds#devicerouter) for the setup. Every DeviceRouter device is a simulator or an emulator, and each provider offers its own capabilities.
+`connect cloud` books a hosted iOS, Android or OpenHarmony device through [DeviceRouter](https://agent-device.dev/router). Add `--vendor <id>` to use only that provider. Otherwise, DeviceRouter tries matching providers from lowest to highest price per minute. DeviceRouter is in paid Early Access; see [Device clouds](/docs/device-clouds#devicerouter) for the setup. Every DeviceRouter device is a simulator or an emulator, and each provider offers its own capabilities.
 
-After sign-in, `connect cloud` installs `@agent-device/router`, which adds the ADC, Limrun, Revyl and run.cloud plugins, whenever one of them is missing, and prints one progress line on stderr. If the install fails, it prints the command to run on stderr and books from the providers agent-device supports natively. Copy that command as printed: a source build adds a release tag to it. When the cloud service reports cheaper offers skipped for a missing plugin, `--json` can include `data.cheaperOffers` with `vendor`, `requiredPackage` and `usdPerMinute` for each offer.
+After sign-in, `connect cloud` installs `@agent-device/router`, which adds the ADC, Limrun, Revyl and run.cloud plugins, whenever one of them is missing, and prints one progress line on stderr. If the install fails, it prints the command to run on stderr and books from the providers agent-device supports natively. Copy that command as printed: a source build adds a release tag to it. With `--platform harmonyos` it also installs `@agent-device/harmonyos` when that plugin is missing. An OpenHarmony booking needs the plugin, `hdc` and an ADC plugin that can attach the phone. Without one of them, `connect cloud` names what to install or update. It books nothing, and `--force` leaves the current session running. When the cloud service reports cheaper offers skipped for a missing plugin, `--json` can include `data.cheaperOffers` with `vendor`, `requiredPackage` and `usdPerMinute` for each offer.
 
 Run `agent-device connect list` to compare prices per minute, capabilities, live view support, and availability by vendor and platform. Add `--json` to get the vendor array in `data`. Sign in with `agent-device auth login` or set your cloud API key first. Rows from a newer server also carry `usdMicrosPerMinute` (integer micro-USD per minute) and `minMinutes` (the shortest session). `available` means the vendor is configured and enabled. It does not check capacity.
 
@@ -2909,7 +2928,7 @@ agent-device open com.apple.Preferences
 agent-device disconnect
 ```
 
-Use `--vendor <id>` to select a vendor. Without `--platform`, `connect cloud` reads the catalog after sign-in, within the connect budget, and uses the vendor's platform when exactly one of its platforms is one `connect cloud` can book (`ios` or `android`). Otherwise it fails and lists the bookable platforms the vendor offers, or says it offers none and points to `connect cloud list`. Use `--max-minutes <minutes>` to request a duration of at least 5 minutes. The cloud service refuses a shorter duration, and the CLI reports `INVALID_ARGS` with `details.reason` `invalid_request` and `details.field` `maxMinutes`. The JSON output includes the rental deadline. Pass `--show-viewer` to open the live viewer in your browser.
+Use `--vendor <id>` to select a vendor. Without `--platform`, `connect cloud` reads the catalog after sign-in, within the connect budget, and uses the vendor's platform when the vendor offers exactly one of `ios` and `android`, or only `harmonyos`. Pass `--platform harmonyos` to book OpenHarmony from a vendor that also offers another platform. Otherwise it fails and lists the bookable platforms the vendor offers, or says it offers none and points to `connect cloud list`. Use `--max-minutes <minutes>` to request a duration of at least 5 minutes. The cloud service refuses a shorter duration, and the CLI reports `INVALID_ARGS` with `details.reason` `invalid_request` and `details.field` `maxMinutes`. The JSON output includes the rental deadline. Pass `--show-viewer` to open the live viewer in your browser.
 
 Use `--max-usd <decimal>` to cap what the session can charge, for example `--max-usd 0.50`. Pass a positive amount in USD with at most six decimal places. The flag is CLI-only: a project config file cannot set it. The capped request uses a separate endpoint, and a server without that endpoint fails with `budget_cap_unsupported` before it starts a device. The CLI never retries without the cap. A cap can shorten the session below `--max-minutes`.
 
@@ -3056,7 +3075,7 @@ The following option table describes `connect [provider]`.
 Configure remote or provider state.
 
 ```bash
-agent-device connect [cloud] list [--platform ios|android] [--form <form>] [--device <model>] [--os <version>] [--vendor <id>] [--live] [--json] | connect cloud [--platform ios|android] [--vendor <id>] [--max-minutes <minutes>] [--max-usd <decimal>] [--app-url <url>] [--needs <capability,...>] [--device <model>] [--os <version>] [--show-viewer] | connect [provider] [--target <target>] [--remote-config <path>] [--daemon-base-url <url>] [--tenant <id>] [--run-id <id>] [--lease-id <id>] [--lease-backend <backend>] [--force] [--no-login]
+agent-device connect [cloud] list [--platform ios|android|harmonyos] [--form <form>] [--device <model>] [--os <version>] [--vendor <id>] [--live] [--json] | connect cloud [--platform ios|android|harmonyos] [--vendor <id>] [--max-minutes <minutes>] [--max-usd <decimal>] [--app-url <url>] [--needs <capability,...>] [--device <model>] [--os <version>] [--show-viewer] | connect [provider] [--target <target>] [--remote-config <path>] [--daemon-base-url <url>] [--tenant <id>] [--run-id <id>] [--lease-id <id>] [--lease-backend <backend>] [--force] [--no-login]
 ```
 
 | Option | What it does |

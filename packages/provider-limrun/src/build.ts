@@ -38,14 +38,17 @@ const BUILD = {
 
 type Instance = Awaited<ReturnType<Limrun['xcodeInstances']['get']>>;
 
+// Leave half a second of the CLI's cancellation grace for confirmation.
+const CANCEL_MS = { recover: 2000, terminate: 7500 };
+
 async function terminate(api: Limrun, id: string, context: BuildContext) {
   const deadline = new AbortController();
   const { signal } = deadline;
   const expire = () => deadline.abort();
-  let timer = setTimeout(expire, context.signal.aborted ? 2500 : 30000);
+  let timer = setTimeout(expire, context.signal.aborted ? CANCEL_MS.terminate : 30000);
   const shorten = () => {
     clearTimeout(timer);
-    timer = setTimeout(expire, 2500);
+    timer = setTimeout(expire, CANCEL_MS.terminate);
   };
   context.signal.addEventListener('abort', shorten, { once: true });
   try {
@@ -158,6 +161,7 @@ async function compile(
       ...LIMRUN_INSTANCE_CLIENT_LOGGING,
     });
     signal.throwIfAborted();
+    context.stage?.('uploading');
     await xcode.sync(request.sourceDir, {
       watch: false,
       install: false,
@@ -170,6 +174,7 @@ async function compile(
     const { expoAppDir, ...project } = input;
     const configuration =
       request.configuration === 'debug' ? 'Debug' : request.configuration && 'Release';
+    context.stage?.('compiling');
     log('Compiling app.');
     const build = xcode.xcodebuild(
       { scheme: request.target, sdk: 'iphonesimulator', configuration, ...project },
@@ -197,6 +202,7 @@ async function compile(
     if (error instanceof Error) diagnostics.stderr('\n' + error.message);
   }
   signal.throwIfAborted();
+  context.stage?.();
   const current: Pick<Instance, 'status'> | undefined = await api.xcodeInstances
     .get(instance.metadata.id, { signal, timeout: 2000 })
     .catch((error: unknown) =>
@@ -209,7 +215,8 @@ async function compile(
 }
 
 async function recoverCreate(api: Limrun, buildId: string, context: BuildContext) {
-  const signal = AbortSignal.timeout(context.signal.aborted ? 400 : 2000);
+  context.stage?.();
+  const signal = AbortSignal.timeout(CANCEL_MS.recover);
   const page = await api.xcodeInstances
     .list({ labelSelector: `buildId=${buildId}` }, { signal })
     .catch(() => undefined);
@@ -269,6 +276,7 @@ export async function runLimrunBuild(request: BuildRequest, context: BuildContex
   const api = await buildClient(apiKey);
   const { signal } = context;
   if (signal.aborted) throw discloseDispatch(createRequestCanceledError(), 'no');
+  context.stage?.('queued');
   context.log('Xcode machine requested.');
   let instance = await api.xcodeInstances
     .create(
@@ -315,6 +323,7 @@ export async function runLimrunBuild(request: BuildRequest, context: BuildContex
       instance = await fromLimrunOrgApi(api.xcodeInstances.get(id, { signal }));
     }
     signal.throwIfAborted();
+    context.stage?.('preparing');
     context.log('Xcode machine ready.');
     const asset = await fromLimrunOrgApi(
       api.assets.getOrCreate(
@@ -336,9 +345,11 @@ export async function runLimrunBuild(request: BuildRequest, context: BuildContex
       );
     signal.throwIfAborted();
     await compile(api, instance, request, context, asset.signedUploadUrl, input);
+    context.stage?.();
     await stop();
     signal.throwIfAborted();
     const artifactPath = path.join(outDir, 'app.tar.gz');
+    context.stage?.('downloading');
     await downloadLimrunFile({
       url: asset.signedDownloadUrl,
       destinationPath: artifactPath,
@@ -348,6 +359,7 @@ export async function runLimrunBuild(request: BuildRequest, context: BuildContex
     context.log('App downloaded.');
     return { artifactPath };
   } finally {
+    context.stage?.();
     signal.removeEventListener('abort', cancel);
     await cleanup();
   }

@@ -1,19 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type { CliFlags } from '@agent-device/contracts/command';
 import { registerDiagnosticSensitiveValue } from '@agent-device/host-kit/diagnostics';
-import { unavailableProviderPluginError } from '../connection/provider-policy.ts';
+import { loadProviderPlugin } from '../connection/provider-policy.ts';
 import { settleWithin } from '@agent-device/host-kit/settle-within';
-import {
-  AppError,
-  errorMessage,
-  PLUGIN_INSTALLATION_REASONS,
-  type ReasonTable,
-} from '@agent-device/kernel/errors';
+import { AppError, errorMessage, type ReasonTable } from '@agent-device/kernel/errors';
 import type { AgentDeviceClient } from '@agent-device/command-surface';
-import { prepareVerification, VERIFICATION } from './build-verify.ts';
-import { pluginBuilder } from '@agent-device/plugins/connection';
+import { installCommand, keepDownload, prepareVerification, VERIFICATION } from './build-verify.ts';
 import type { BuildContext, BuildSupport } from '@agent-device/plugins/contract';
 import { writeStderr } from '../process-exit.ts';
+import type { BuildTimings } from './build-timings.ts';
 import type { BuildCleanup, Preview } from './build-source.ts';
 
 const JOB = {
@@ -33,7 +28,10 @@ const JOB = {
   failed: { reason: 'build_run_failed' },
 } as const satisfies ReasonTable<'build'>;
 
+const CANCEL_GRACE_MS = 10_000;
+
 type Job = { state: 'unknown' } | { state: 'running' | 'ended'; id: string };
+export type BuildFacts = { buildId: string; job: Job; warning: string | undefined };
 
 async function waitForBuild(
   signal: AbortSignal,
@@ -43,14 +41,21 @@ async function waitForBuild(
   const { promise, resolve, reject } = Promise.withResolvers<
     Awaited<ReturnType<typeof run>> | undefined
   >();
-  const cancel = () => resolve(undefined);
+  const cancel = () => {
+    writeStderr(
+      `Waiting up to ${CANCEL_GRACE_MS / 1000} seconds for build cancellation confirmation. Press Ctrl-C again to stop waiting.\n`,
+    );
+    resolve(undefined);
+  };
   signal.addEventListener('abort', cancel, { once: true });
   try {
     const work = run();
     void work.then(resolve, reject);
     const output = await promise;
     if (output) return output;
-    if ((await settleWithin(() => work, 3000)).kind === 'deadline') cleanup.pending = work;
+    const grace = await settleWithin(() => work, CANCEL_GRACE_MS);
+    if (grace.kind === 'settled') return grace.value;
+    cleanup.pending = work;
     throw signal.reason;
   } finally {
     signal.removeEventListener('abort', cancel);
@@ -108,24 +113,22 @@ export function checkBuildPlatform(flags: CliFlags) {
 }
 
 async function resolveBuilder(builder: string, env: NodeJS.ProcessEnv, key: string) {
-  const lookup = await pluginBuilder(builder, env);
+  const lookup = await loadProviderPlugin(builder, env);
   if (lookup.kind === 'ready') return lookup.build;
   if (lookup.kind === 'no-builder')
     throw new AppError('INVALID_ARGS', `The ${builder} plugin does not support builds.`, {
       ...JOB.provider,
       hint: 'Run agent-device plugins list and update the plugin, or choose a builder that supports builds.',
     });
-  const policy = unavailableProviderPluginError(builder, env);
-  const repair =
-    policy?.details?.reason === PLUGIN_INSTALLATION_REASONS.unavailable.reason ? policy : undefined;
+  const policy = lookup.catalogError();
   const list = 'Run agent-device plugins list --json to see why a plugin is missing or failed.';
   if (lookup.kind === 'load-failed') {
     const { message, cause, pluginReason } = pluginFailure(lookup.error, key);
     const text = `Could not load builder ${builder}. ${message}`;
-    const hint = repair?.details?.hint ?? list;
+    const hint = policy?.details?.hint ?? list;
     throw new AppError('COMMAND_FAILED', text, { ...JOB.load, pluginReason, hint }, cause);
   }
-  if (repair) throw repair;
+  if (lookup.kind === 'unavailable') throw policy;
   const hint = [policy?.details?.hint, list].filter(Boolean).join('\n');
   throw new AppError(
     policy?.code ?? 'INVALID_ARGS',
@@ -134,16 +137,20 @@ async function resolveBuilder(builder: string, env: NodeJS.ProcessEnv, key: stri
   );
 }
 
-export async function approvedBuild(
-  flags: CliFlags,
-  env: NodeJS.ProcessEnv,
-  preview: Preview,
-  sourceDir: string,
-  signal: AbortSignal,
-  client: AgentDeviceClient,
-  approval: string,
-  cleanup: BuildCleanup,
-) {
+export type ApprovedBuild = {
+  flags: CliFlags;
+  env: NodeJS.ProcessEnv;
+  preview: Preview;
+  sourceDir: string;
+  signal: AbortSignal;
+  client: AgentDeviceClient;
+  approval: string;
+  cleanup: BuildCleanup;
+  timings: BuildTimings;
+};
+
+export async function approvedBuild(options: ApprovedBuild) {
+  const { flags, env, preview, sourceDir, signal, approval, cleanup, timings } = options;
   const { builder, platform, maxBuildMinutes: maxMinutes, buildKeyEnv } = flags;
   if (!builder || platform !== 'ios' || !maxMinutes)
     throw new AppError(
@@ -153,12 +160,16 @@ export async function approvedBuild(
     );
   const key = accountKey(env, buildKeyEnv);
   const build = await resolveBuilder(builder, env, key);
-  const verify = await prepareVerification(client, flags, signal);
+  const plan = await prepareVerification(options);
   const buildId = randomUUID();
   const { callbacks, current } = jobProgress(key);
   if (signal.aborted)
     throw new AppError('COMMAND_FAILED', 'Build canceled.', VERIFICATION.canceled);
-  callbacks.log(approval);
+  const next =
+    plan.kind === 'install'
+      ? 'Will install on the selected simulator.'
+      : `${plan.reason} Will save the app without installing it.`;
+  callbacks.log(`${approval} ${next}`);
   callbacks.log(`Build ${buildId}`);
   const request = {
     buildId,
@@ -170,37 +181,68 @@ export async function approvedBuild(
     configuration: flags.configuration,
     outDir: cleanup.outDir,
   } as const;
-  const context = { ...callbacks, env: { AGENT_DEVICE_BUILD_KEY: key }, signal };
-  const output = await waitForBuild(signal, cleanup, () => build.run(request, context)).catch(
-    (error: unknown) => {
-      const failure = pluginFailure(error, key);
-      if (
-        current().state === 'unknown' &&
-        error instanceof AppError &&
-        error.details?.dispatched === 'no'
-      )
-        throw new AppError(
-          error.code,
-          `No build was started. ${failure.message}`,
-          {
-            ...JOB.refused,
-            job: { state: 'not-started' },
-            pluginReason: failure.pluginReason,
-            dispatched: 'no',
-          },
-          failure.cause,
-        );
-      throw jobFailure(current(), buildId, maxMinutes, signal.aborted, preview, failure);
-    },
-  );
+  const context = {
+    ...callbacks,
+    stage: timings.pluginStage,
+    env: { AGENT_DEVICE_BUILD_KEY: key },
+    signal,
+  };
+  const run = () =>
+    waitForBuild(signal, cleanup, async () => {
+      signal.addEventListener('abort', timings.endBuilder, { once: true });
+      try {
+        return await build.run(request, context);
+      } finally {
+        signal.removeEventListener('abort', timings.endBuilder);
+        timings.endBuilder();
+      }
+    });
+  const output = await run().catch((error: unknown) => {
+    const failure = pluginFailure(error, key);
+    if (
+      current().state === 'unknown' &&
+      error instanceof AppError &&
+      error.details?.dispatched === 'no'
+    )
+      throw new AppError(
+        error.code,
+        `No build was started. ${failure.message}`,
+        {
+          ...JOB.refused,
+          job: { state: 'not-started' },
+          pluginReason: failure.pluginReason,
+          dispatched: 'no',
+        },
+        failure.cause,
+      );
+    throw jobFailure(current(), buildId, maxMinutes, signal.aborted, preview, failure);
+  });
   const job = current();
-  if (signal.aborted)
-    throw jobFailure(job, buildId, maxMinutes, true, preview, pluginFailure(signal.reason, key));
   const warning =
     job.state === 'ended' ? undefined : `Build ${buildId}. ${jobStatus(job, maxMinutes)}`;
   if (warning) callbacks.log(warning);
-  const result = await verify(output.artifactPath, cleanup, { buildId, job, warning });
-  return { buildId, job, warning, ...result };
+  const facts = { buildId, job, warning };
+  const artifactPath = await keepDownload(output.artifactPath, cleanup.outDir, facts);
+  if (plan.kind === 'save') {
+    cleanup.keep = true;
+    const hint = installCommand(artifactPath, flags);
+    if (signal.aborted)
+      throw new AppError('COMMAND_FAILED', `Build canceled after download. Kept ${artifactPath}`, {
+        ...facts,
+        ...VERIFICATION.canceled,
+        stage: 'built',
+        artifactPath,
+        hint,
+      });
+    return {
+      ...facts,
+      stage: 'built' as const,
+      artifactPath,
+      installCommand: hint,
+      message: 'The app was not installed or opened.',
+    };
+  }
+  return { ...facts, ...(await plan.verify(artifactPath, cleanup, facts)) };
 }
 
 function jobStatus(job: Job, maxMinutes: number) {
@@ -209,7 +251,7 @@ function jobStatus(job: Job, maxMinutes: number) {
     job.state === 'unknown'
       ? 'A job may exist and still be running.'
       : `Job ${job.id} may still be running.`;
-  return `${status} It stops after at most ${maxMinutes} minute${maxMinutes === 1 ? '' : 's'}.`;
+  return `${status} The build limit is ${maxMinutes} minute${maxMinutes === 1 ? '' : 's'}. Queueing and preparation can add time.`;
 }
 
 function jobFailure(
@@ -223,10 +265,14 @@ function jobFailure(
   const omitted = preview.omitted.map((f) => f.path);
   const reason =
     job.state !== 'ended' ? JOB.uncertain : canceled ? VERIFICATION.canceled : JOB.failed;
+  const status =
+    canceled && job.state !== 'ended'
+      ? `Cancellation requested for build ${buildId}.`
+      : `Build ${buildId} ${canceled ? 'canceled' : 'failed'}.`;
   const files = omitted.length ? ' Omitted tracked files: ' + JSON.stringify(omitted) : '';
   return new AppError(
     'COMMAND_FAILED',
-    `Build ${buildId} ${canceled ? 'canceled' : 'failed'}. ${jobStatus(job, maxMinutes)} ${failure.message}${files}`,
+    `${status} ${jobStatus(job, maxMinutes)} ${failure.message}${files}`,
     {
       ...reason,
       buildId,

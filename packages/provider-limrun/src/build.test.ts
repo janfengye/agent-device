@@ -52,6 +52,7 @@ function setup() {
   const context = {
     env: { AGENT_DEVICE_BUILD_KEY: 'fixture' },
     signal: controller.signal,
+    stage: vi.fn(),
     started: vi.fn(),
     ended: vi.fn(),
     log: vi.fn(),
@@ -103,6 +104,21 @@ test('creates one cold, labelled, time-limited machine, syncs every staged path 
     { signal: context.signal, maxRetries: 0 },
   );
   assert.equal(output.artifactPath, path.join('/private', 'app.tar.gz'));
+  expect(context.stage.mock.calls).toEqual([
+    ['queued'],
+    ['preparing'],
+    ['uploading'],
+    ['compiling'],
+    [],
+    ['downloading'],
+    [],
+  ]);
+  const [, , , , compileEnd, downloadStart, downloadEnd] = context.stage.mock.invocationCallOrder;
+  expect(compileEnd).toBeLessThan(api.delete.mock.invocationCallOrder[0]!);
+  expect(downloadStart).toBeGreaterThan(context.ended.mock.invocationCallOrder[0]!);
+  expect(downloadStart).toBeLessThan(sdk.download.mock.invocationCallOrder[0]!);
+  expect(downloadEnd).toBeGreaterThan(sdk.download.mock.invocationCallOrder[0]!);
+  expect(downloadEnd).toBeLessThan(sdk.assets.delete.mock.invocationCallOrder[0]!);
   expect(context.log.mock.calls.flat()).toEqual([
     'Xcode machine requested.',
     'Xcode machine ready.',
@@ -183,8 +199,13 @@ test.each(['sync', 'compile', 'download', 'abort'])('cleans up after %s', async 
     xcodebuild.mockReturnValue({ stdout: stream, stderr: stream, exitCode: 1, status: 'FAILED' });
   }
   const result = run();
-  if (failure === 'compile') await expect(result).rejects.toThrow(/syntax error \[REDACTED\]/);
-  else await expect(result).rejects.toThrow();
+  if (failure === 'compile') {
+    await expect(result).rejects.toThrow(/syntax error \[REDACTED\]/);
+    expect(context.stage.mock.calls[4]).toEqual([]);
+    expect(context.stage.mock.invocationCallOrder[4]).toBeLessThan(
+      api.get.mock.invocationCallOrder[0]!,
+    );
+  } else await expect(result).rejects.toThrow();
   expect(api.delete).toHaveBeenCalledTimes(1);
   expect(context.ended).toHaveBeenCalledTimes(1);
   expect(sdk.assets.delete).toHaveBeenCalledTimes(1);
@@ -213,6 +234,29 @@ test('never retries a lost create or reports a known job', async () => {
   expect(context.ended).not.toHaveBeenCalled();
 });
 
+test('create recovery and termination together fit the cancellation grace', async () => {
+  const { run, api, controller } = setup();
+  vi.useFakeTimers();
+  try {
+    api.create.mockImplementation(async () => {
+      controller.abort();
+      throw new Error('lost');
+    });
+    api.list.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      return { items: [{ metadata: { id: 'machine', labels: { buildId: 'unique' } } }] };
+    });
+    api.get.mockResolvedValue({ status: { state: 'terminating' } });
+    const result = expect(run()).rejects.toHaveProperty('details.reason', 'limrun_api_failed');
+    await vi.advanceTimersByTimeAsync(9500);
+    expect(api.delete).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    await result;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('shortens a pending delete on cancel and clears its timers', async () => {
   const { run, controller, api, context } = setup();
   api.get.mockResolvedValue({ status: { state: 'terminating' } });
@@ -221,7 +265,9 @@ test('shortens a pending delete on cancel and clears its timers', async () => {
     const result = expect(run()).rejects.toHaveProperty('name', 'AbortError');
     await vi.advanceTimersByTimeAsync(3200);
     controller.abort();
-    await vi.advanceTimersByTimeAsync(2600);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(api.get.mock.calls.length).toBeGreaterThan(30);
+    await vi.advanceTimersByTimeAsync(3600);
     await result;
     expect(context.ended).not.toHaveBeenCalled();
     expect(sdk.download).not.toHaveBeenCalled();
@@ -424,6 +470,10 @@ test.each(['found', 'delete failed', 'lookup failed', 'empty id'])(
       scenario === 'empty id' ? 'limrun_build_missing_id' : 'limrun_api_failed',
     );
     expect(api.list).toHaveBeenCalledOnce();
+    expect(context.stage.mock.calls).toEqual([['queued'], []]);
+    expect(context.stage.mock.invocationCallOrder[1]).toBeLessThan(
+      api.list.mock.invocationCallOrder[0]!,
+    );
     expect(api.createClient).not.toHaveBeenCalled();
     if (scenario === 'lookup failed') {
       expect(context.started).not.toHaveBeenCalled();
