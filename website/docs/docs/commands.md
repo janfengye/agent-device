@@ -336,7 +336,8 @@ Exact behavior: `agent-device help close`.
 
 <!-- /generated -->
 
-- `open <app>`, `open <url>`, `open <app> <url>`, and `open --surface <surface>` return the interactive snapshot of the opened screen, as `snapshot -i` prints it. This includes a reopen, an app switch, and `--relaunch`. Pass `--no-snapshot` (`snapshot: false` in MCP and the Node client) when you discard the tree. A failed capture keeps the open successful: it reports `initialSnapshotError` and a warning, and `snapshot -i` reads the screen. An `open` with no target sets up the device and session only.
+- `open <app>`, `open <url>`, `open <app> <url>`, and `open --surface <surface>` return the interactive snapshot of the opened screen, as `snapshot -i` prints it. This includes a reopen, an app switch, and `--relaunch`. Pass `--no-snapshot` (`snapshot: false` in MCP and the Node client) when you discard the tree. An `open` with no target sets up the device and session only.
+- If the initial capture fails, `open` still succeeds and reports `initialSnapshotError` and a warning. When the platform confirms the app stopped, `initialSnapshotError.details.reason` is `app_exited_after_launch`. On Android 11 or later, `open` also reports this reason, without a snapshot, when the capture does not show the app and the system recorded that this launch ended. Follow any diagnostic command in the warning. An exit alone does not prove a crash. If the app is running or its state is unknown, retry with `snapshot -i`.
 - `open <url>` opens deep links on Android and iOS, and `open <app> <url>` opens a deep link in that app on iOS. For macOS, see [Desktop targets](#desktop-targets).
 - On iOS devices, `http(s)://` URLs open in Safari when no app is active. Custom-scheme URLs need an active app.
 - Remote daemons refuse `file:` URLs with `REMOTE_HOST_INPUT_DENIED`. Serve local content over HTTP(S) instead.
@@ -1253,7 +1254,7 @@ agent-device diff screenshot --baseline before.png --out diff.png --json
 
 `diff screenshot` ranks the changed regions and writes the tinted diff PNG. Before you retry a coordinate press that produced no change, see [Screenshots](#media-and-logs).
 
-On an iPhone or iPad, simulator or physical, a ref or selector press first checks what a touch at its point would reach. When another element covers the target, the press is not sent and refuses with `target_covered`. The hint names the covering element by its label or identifier. An unnamed cover is given only by its rect. This catches covers that `snapshot -i` does not show, such as an overlay that fades out on its own. When the check cannot tell, the press refuses with `target_receiver_unconfirmed`. If the hint identifies a possible clipped target at a scroll edge, scroll it fully into view first. Take a new `snapshot -i` and retry. If it refuses again, inspect with `screenshot`. A coordinate press skips this check, so use one only at a point that the screenshot shows uncovered. These presses also skip the check: `find ... click`, replay steps that carry a target guard, Maestro replay taps, and presses in an app whose window is smaller than the screen.
+On an iPhone or iPad, simulator or physical, a ref or selector press first checks what a touch at its point would reach. When another element covers the target, the press is not sent and refuses with `target_covered`. The hint names the covering element by its label or identifier. An unnamed cover is given only by its rect. This catches covers that `snapshot -i` does not show, such as an overlay that fades out on its own. A floating iOS toolbar, such as a bottom search bar, also takes touches in a narrow area around its frame. A ref or selector press beside one moves to a point of the target outside that area. When the target has no such point, the press is sent anyway, and the response adds `warningReason: "floating_bar_may_take_touch"` and a `warning`. Check the result, and if nothing changed, scroll the target clear of the toolbar, take a fresh `snapshot -i`, and retry. When the check cannot tell, the press refuses with `target_receiver_unconfirmed`. If the hint identifies a possible clipped target at a scroll edge, scroll it fully into view first. Take a new `snapshot -i` and retry. If it refuses again, inspect with `screenshot`. A coordinate press skips this check, so use one only at a point that the screenshot shows uncovered. These presses also skip the check: `find ... click`, replay steps that carry a target guard, Maestro replay taps, and presses in an app whose window is smaller than the screen.
 
 On iOS, a press on a control nested inside a larger touch control, such as a swipe action beside its row, refuses with `target_not_hittable` when a touch at its point would reach another element. Reveal the control, for example by swiping its row, and take a new `snapshot -i`.
 
@@ -1728,6 +1729,54 @@ agent-device batch --steps '[{"command":"open","input":{"app":"settings"}}]'
 - In non-JSON mode, successful batches print a short per-step summary.
 
 See [Batching](/docs/batching) for payload format, response shape, and usage guidelines.
+
+## Build and verify an iOS app
+
+<!-- generated:command build -->
+
+Preview sources or request an iOS build.
+
+```bash
+agent-device build [--platform apple|android|harmonyos|vega|linux|web|ios|macos] [--builder <id>] [--scheme <name>] [--configuration debug|release] [--max-build-minutes <n>] [--build-key-env <name>] [--send-source] [--send-file <path>]
+```
+
+| Option | What it does |
+| --- | --- |
+| `--platform apple\|android\|harmonyos\|vega\|linux\|web\|ios\|macos` | Platform to target (`apple` aliases the Apple automation backend) |
+| `--builder <id>` | build: select an installed provider by id |
+| `--scheme <name>` | build: Xcode scheme |
+| `--configuration debug\|release` | build: choose a configuration when the project needs one |
+| `--max-build-minutes <n>` | build: require a vendor-enforced time limit in minutes |
+| `--build-key-env <name>` | build: name the environment variable holding the build account key |
+| `--send-source` | build: approve uploading the staged source and starting a billable build |
+| `--send-file <path>` | build: include one exact repository-relative path, even if ignored or sensitive (repeatable) |
+
+Exact behavior: `agent-device help build`.
+
+<!-- /generated -->
+
+Use `--builder` to preview a destination offline. See [Build an iOS app with Limrun](/docs/limrun#build-an-ios-app) for an example. The secret check looks at file names only.
+
+For a paid build, pass the name of the build account key variable with `--build-key-env`. Device credentials do not select the build account. Select a booted iOS simulator with `--session`, `--device` or `--udid`. With `--send-source`, the CLI stages the current working files again, checks support for install and prepare, and sends that copy. It never books a simulator.
+
+If the plugin store or a module registered for the builder fails to load, `build_plugin_load_failed` includes the load error and any available repair instructions. If the CLI cannot read a selected catalog plugin’s `package.json`, it reports `plugin-unavailable`. Run `agent-device plugins list --json` to inspect the installed plugins. If a loaded plugin lacks build support, update it or choose another builder.
+
+Limrun iOS simulators support `prepare`. Revyl iOS simulators do not. For hosted verification, connect to a Limrun iOS simulator and pass its `--session`. For local verification, use a separate local session with `--session` and select a booted simulator with `--udid`. A device selector cannot override a hosted session.
+
+Install checks the download and returns the bundle ID to open. The first snapshot must succeed without activating the target. The CLI then prepares the iOS runner. Only a runner report of `runningForeground` for the same bundle in the same session confirms success. A system sheet the app opens, such as a web sign-in, counts as success if the app remains in the foreground.
+
+If install or verification fails or you cancel during those steps, the CLI keeps the download in a private folder. Check the file before you retry with the printed `agent-device install` command. Remove it when you finish. With `--json`, read `error.details.stage`, `error.details.artifactPath` and `error.hint`. Success reports `data.stage` as `confirmed` and removes the download.
+
+A confirmed app can still have a job warning. Check the build and job IDs before retrying. The vendor enforces `--max-build-minutes` even if contact is lost. A lost create reply leaves `error.details.job.state` as `unknown` until the job ID is known. Only a definite refusal reports `not-started`. Warnings about retained files are separate from compute status.
+
+Run `build` inside a Git working tree. For example, use `agent-device build --send-file ios/LocalSettings.plist --send-file assets/local.png --json` to include two local files. The preview shows edited files, files you name with `--send-file`, omissions and totals. Text shows a count for missing files and up to 20 paths per other omission reason. Explicitly included untracked files count as edited. Use `--json` for the full list. If the preview cannot remove its temporary copy, a warning names the folder. The preview runs locally. It uploads nothing and incurs no charges.
+
+- The source includes the whole repository. `projectDir` gives the current directory relative to its root. The preview uses your working files, marks edits and keeps tracked files even when they match an ignore rule.
+- The preview counts omitted untracked files. With `--json`, `data.untracked` lists their paths. Both exclude ignored files. To include a file, repeat `--send-file` with its exact path relative to the repository root. Directories and globs do not select files.
+- Git filters other than `lfs` and the `ident` attribute can hide local edits, as can `--skip-worktree` and `--assume-unchanged`. The preview omits these files as `hidden-edits`. If you include one with `--send-file`, the preview marks it edited without comparing its contents.
+- The preview omits likely secrets even when tracked. The case-insensitive filename check covers `.env`, `.env.*`, `.envrc`, `*.env`, `credentials.json`, `.npmrc`, `.netrc`, `id_rsa`, `id_ecdsa`, `id_ed25519` and the extensions `.pem`, `.key`, `.p8`, `.p12`, `.pfx`, `.mobileprovision`, `.keystore` and `.jks`. `GoogleService-Info.plist` and `google-services.json` follow the ordinary tracking rules. Review all files for secrets. The check uses names only. A project `.npmrc` can contain a registry token.
+- Links need a target in the staged tree. A link outside the repository, a submodule or a selected Git LFS pointer stops the preview. For pointers, run `git lfs pull` and retry.
+- With `--json`, `data.files` lists each path, byte count, edit status and link target when applicable. `data.omitted` gives each omitted tracked path and its reason (`secret`, `missing`, `hidden-edits` or `target-omitted`).
 
 ## App install (in-place)
 
@@ -2915,7 +2964,15 @@ Use `AGENT_DEVICE_CLOUD_BASE_URL` for a custom cloud session API endpoint. Cloud
 
 An installed plugin package can drive a cloud session when its provider declares hosted attachment support. `connect cloud` offers the cloud API each such package, so automatic selection never picks a session the CLI cannot drive. The session runs in its own local daemon, which loads only the package the session names and gives it only the session's scoped credential. If the package is missing, inactive, or incompatible, `connect` fails with `cloud_plugin_required` and names the package in `error.details.package`. Install or update the package and retry. `disconnect` ends the cloud session even when the package is no longer installed.
 
-The scoped credential ends at its expiry time, or earlier if its issuer rejects it. Device commands then fail with `cloud_attachment_token_rejected`. Run the same `connect` again: it stops the session's local daemon, renews the credential for the same device, and checks the device again. It never books a second device. `connect` also renews a credential that ends within 5 minutes, before the session deadline. Device commands stay blocked from the renewal until that check passes. If the check fails or the renewal is interrupted, they stay blocked until a later `connect` completes it. `vendor_unavailable` means the cloud service could not issue the vendor credential. After a new booking nothing was booked: connect again, or choose another `--vendor`. After a renewal the session keeps running: connect again later, or run `disconnect` to end it. `client_upgrade_required` means the cloud service needs a newer agent-device for the request. The hint shows the server's explanation, or a generic one when the server sends none, followed by the upgrade command, `npm install -g agent-device@latest`. `cloud_session_ended` means the cloud session ended or its deadline passed; run `disconnect --session <name>`, then `connect` to book a new session. Name `default` when you connected without `--session`.
+The scoped credential ends at its expiry time, or earlier if its issuer rejects it. Device commands then fail with `cloud_attachment_token_rejected`. Run the same `connect` again: it stops the session's local daemon, renews the credential for the same device, and checks the device again. It never books a second device. `connect` also renews a credential that ends within 5 minutes, before the session deadline. Device commands stay blocked from the renewal until that check passes. If the check fails or the renewal is interrupted, they stay blocked until a later `connect` completes it.
+
+`vendor_unavailable` can mean a busy device or a provider outage. If the provider cannot preload the app from `--app-url`, you get `app_preload_failed`. Neither booking refusal starts a session. Check the service message and wait the reported delay before retrying. With `--json`, read `error.message`, `error.details.reason` and, when available, `error.details.retryAfterSeconds`. For these refusals, the CLI shows only short, plain service messages. It accepts `Retry-After` in whole seconds up to 86,400 (one day) and ignores HTTP dates.
+
+For a new booking that returns `vendor_unavailable`, run `connect` again or choose another `--vendor`. For `app_preload_failed`, check that `--app-url` serves the app archive and run `connect` again.
+
+If renewal of an established session returns `vendor_unavailable`, the session keeps running. Connect again later or run `disconnect` to end it. If renewal fails during the first connection check, `connect` rolls back the new session. Follow any cleanup instructions before booking again.
+
+`client_upgrade_required` means the cloud service needs a newer agent-device for the request. The hint shows the server's explanation, or a generic one when the server sends none, followed by the upgrade command, `npm install -g agent-device@latest`. `cloud_session_ended` means the cloud session ended or its deadline passed; run `disconnect --session <name>`, then `connect` to book a new session. Name `default` when you connected without `--session`.
 
 Use the CLI with the session name to control the rental. MCP returns `cloud_connection_owns_session` for device commands that name a cloud-owned session.
 
