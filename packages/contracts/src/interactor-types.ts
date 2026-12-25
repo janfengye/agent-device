@@ -192,6 +192,7 @@ export type SnapshotOptions = BaseSnapshotOptions & {
   signal?: AbortSignal;
   includeRects?: boolean;
   includeHiddenContentHints?: boolean;
+  keepVerticalScrollers?: true;
   surface?: SessionSurface;
   /** Internal capture purpose; action outcomes always require the full tree. */
   acquisitionIntent?: 'full' | 'surface-observation';
@@ -348,6 +349,8 @@ export type ApplicationLaunchReport = Readonly<{
   launchedAppBundleId?: string;
   /** Android: the app's launcher activities other than the one just opened, when it has any. */
   otherLauncherActivities?: readonly string[];
+  /** Android: the app crashed before its first screen and the system shows its crash dialog. */
+  endedBy?: 'crash-dialog';
 }>;
 
 export type InteractorAppActions = {
