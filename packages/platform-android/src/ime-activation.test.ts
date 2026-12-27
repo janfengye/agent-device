@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from 'vitest';
-import { AppError } from '@agent-device/kernel/errors';
+import { AppError, createRequestCanceledError } from '@agent-device/kernel/errors';
 import type { DeviceInfo } from '@agent-device/kernel/device';
 import type { AndroidImeHelperArtifact } from './helper-artifacts.ts';
 import type { AndroidAdbExecutor } from './adb-transport.ts';
@@ -11,12 +11,19 @@ import {
   ANDROID_SNAPSHOT_HELPER_FIXTURE_ARTIFACT,
   trustedInstalledSnapshotHelperResult,
 } from './__tests__/test-utils/android-snapshot-helper.ts';
+import { imeBroadcastAck } from './__tests__/text-input-test-ime.fixtures.ts';
+import { typeAndroid } from './text-input.ts';
+import {
+  restoreAndroidTestIme,
+  restoreOrphanedAndroidTestImeOnDaemonStartup,
+} from './ime-restore.ts';
 import { activateAndroidTestIme } from './ime-activation.ts';
 import { fakeImeDeviceAdb, type FakeImeDeviceState } from './ime-device.fixtures.ts';
 import {
   getAndroidTestImeOwnership,
   isAndroidTestImeActive,
   resetAndroidTestImeActivationCacheForTests,
+  setAndroidTestImeActiveForTests,
 } from './ime-state.ts';
 import { resetAndroidImeHelperInstallCache } from './ime-helper.ts';
 
@@ -29,6 +36,8 @@ const DEVICE: DeviceInfo = {
 };
 const HELPER_SERVICE = 'com.callstack.agentdevice.imehelper/.TestInputMethodService';
 const STATE_DIR = '/state';
+const activate = () => activateAndroidTestIme(DEVICE, { stateDir: STATE_DIR });
+const close = () => restoreAndroidTestIme(DEVICE, { stateDir: STATE_DIR });
 
 const ARTIFACT: AndroidImeHelperArtifact = {
   apkPath: ANDROID_SNAPSHOT_HELPER_FIXTURE_ARTIFACT.apkPath,
@@ -143,6 +152,36 @@ test('an unreadable switch confirmation preserves the restore target and marker'
   expect(state.settings.get('default_input_method')).toBe(HELPER_SERVICE);
   expect(state.settings.get('agent_device_ime_helper_previous_ime')).toBe('com.samsung/.Keyboard');
   expect(host.markerStore.get(STATE_DIR)?.has(DEVICE.id)).toBe(true);
+});
+
+test.each([
+  {
+    failure: new AppError('COMMAND_FAILED', 'adb timed out', { timeoutMs: 1, hint: 'retry' }),
+    details: {
+      reason: 'android_test_ime_activation_failed',
+      phase: 'test-ime-activation',
+      hint: 'retry',
+      adbFailure: 'timeout',
+    },
+  },
+  { failure: createRequestCanceledError(), details: createRequestCanceledError().details },
+])('a switch that throws $failure.message keeps the recovery records', async (row) => {
+  const host = activationHost();
+  const state: FakeImeDeviceState = {
+    settings: new Map([['default_input_method', 'com.samsung/.Keyboard']]),
+  };
+  const adb = fakeImeDeviceAdb(state);
+  const failure = await withDeviceAdb(async (args) => {
+    if (args[1] === 'ime' && args[2] === 'set') throw row.failure;
+    return await adb(args);
+  }, activate).catch((error: unknown) => error);
+
+  expect(failure).toBe(row.failure);
+  expect(failure).toMatchObject({ code: row.failure.code, details: row.details });
+  expect(row.failure.details?.phase).toBe(row.details?.phase);
+  expect(state.settings.get('agent_device_ime_helper_previous_ime')).toBe('com.samsung/.Keyboard');
+  expect(host.markerStore.get(STATE_DIR)?.has(DEVICE.id)).toBe(true);
+  expect(isAndroidTestImeActive(DEVICE)).toBe(false);
 });
 
 test('a switch that never takes effect rolls back records and claims nothing', async () => {
@@ -363,6 +402,7 @@ test.each([
       if (args[1] === 'ime' && args[2] === 'list') {
         return { exitCode: 0, stdout: HELPER_SERVICE, stderr: '' };
       }
+      if (args[2] === 'put' && args[4] === REBIND_DISPLACED) operations.push('mark');
       if (args[4] === 'default_input_method') {
         operations.push(`read ${state.settings.get('default_input_method')}`);
         if (nextSelectionRead === 'rejected') throw readError;
@@ -380,7 +420,6 @@ test.each([
       state.settings.set('default_input_method', fallback);
       return { exitCode: 0, stdout: 'Success', stderr: '' };
     };
-    const activate = () => activateAndroidTestIme(DEVICE, { stateDir: STATE_DIR });
     await withAndroidAdbProvider(
       { exec, install, imeHelperArtifact: ARTIFACT },
       { serial: DEVICE.id },
@@ -408,5 +447,126 @@ test.each([
         }
       },
     );
+  },
+);
+
+const USER_IME = 'com.samsung/.Keyboard';
+const LATER_IME = 'com.example/.Keyboard';
+
+async function replacement(
+  route: 'newer' | 'signature' | 'in-place',
+  failure: 'mark' | 'install' | 'read',
+) {
+  const host = bindAndroidAdbHostStub({
+    files: createAndroidFileHost(),
+    ensureHelperInstalled: (config, request) => makeEnsureAndroidHelperInstalled(config)(request),
+  });
+  await host.imeRecoveryMarkers.write(STATE_DIR, DEVICE.id);
+  setAndroidTestImeActiveForTests(DEVICE, true, STATE_DIR);
+  const settings = new Map([
+    ['default_input_method', HELPER_SERVICE],
+    ['agent_device_ime_helper_previous_ime', USER_IME],
+  ]);
+  const adb = fakeImeDeviceAdb({ settings, settingsWritesFail: failure === 'mark' });
+  const calls: string[] = [];
+  let installed = false;
+  const timeout = new AppError('COMMAND_FAILED', 'adb timed out', { timeoutMs: 5000 });
+  const exec: AndroidAdbExecutor = async (args) => {
+    if (args.join(' ').includes('dumpsys package')) {
+      const version = route === 'newer' ? 2 : 0;
+      const stdout = `Package [${ARTIFACT.manifest.packageName}]\n versionCode=${version}`;
+      return { exitCode: 0, stdout, stderr: '' };
+    }
+    if (args[0] === 'uninstall') {
+      calls.push('uninstall');
+      settings.set('default_input_method', 'com.android.inputmethod.latin/.LatinIME');
+      return { exitCode: 0, stdout: 'Success', stderr: '' };
+    }
+    if (args[2] === 'list') return { exitCode: 0, stdout: HELPER_SERVICE, stderr: '' };
+    if (args[4] === REBIND_DISPLACED) calls.push(args[2] ?? '');
+    if (installed && args[4] === 'default_input_method') throw timeout;
+    return await adb(args);
+  };
+  const install = async () => {
+    if (route === 'signature' && !calls.includes('uninstall')) {
+      return { exitCode: 1, stdout: 'Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]', stderr: '' };
+    }
+    if (failure === 'install') throw timeout;
+    installed = true;
+    return { exitCode: 0, stdout: 'Success', stderr: '' };
+  };
+  const attempt = withAndroidAdbProvider(
+    { exec, install, imeHelperArtifact: ARTIFACT },
+    { serial: DEVICE.id },
+    activate,
+  );
+  if (failure === 'read') await expect(attempt).rejects.toBe(timeout);
+  else expect(await attempt).toMatchObject({ outcome: 'helper-unavailable' });
+  return { settings, calls, adb };
+}
+
+test('reopen after an interrupted downgrade keeps the keyboard saved before removal', async () => {
+  const { settings, calls, adb } = await replacement('newer', 'read');
+  expect(calls).toEqual(['put', 'get', 'uninstall']);
+  resetAndroidTestImeActivationCacheForTests();
+  activationHost();
+  await withDeviceAdb(adb, async () => {
+    expect(await activate()).toMatchObject({ previousIme: USER_IME });
+    await close();
+  });
+  expect(settings.get('default_input_method')).toBe(USER_IME);
+  expect(settings.has(REBIND_DISPLACED)).toBe(false);
+});
+
+test('close restores the keyboard after a failed signature replacement', async () => {
+  const { settings, calls, adb } = await replacement('signature', 'install');
+  expect(calls).toEqual(['put', 'get', 'uninstall']);
+  await withDeviceAdb(adb, close);
+  expect(settings.get('default_input_method')).toBe(USER_IME);
+});
+
+test('a refused displacement write prevents uninstall', async () => {
+  const { calls } = await replacement('newer', 'mark');
+  expect(calls).toEqual(['put']);
+  expect(getAndroidTestImeOwnership(DEVICE)?.rebindUnconfirmed).toBe(false);
+});
+
+test('an existing owner rebinds before sending text after an interrupted install', async () => {
+  const { adb, settings } = await replacement('newer', 'read');
+  const calls: string[] = [];
+  await withDeviceAdb(
+    async (args) => {
+      if (args[1] === 'ime' || args[1] === 'am') calls.push(args[2] ?? '');
+      if (args[1] === 'am') return imeBroadcastAck(args, { currentText: '' });
+      return await adb(args);
+    },
+    async () => await typeAndroid(DEVICE, 'Jane'),
+  );
+  expect(calls).toEqual(['disable', 'enable', 'set', 'broadcast']);
+  expect(settings.has(REBIND_DISPLACED)).toBe(false);
+});
+
+test.each(['close', 'reopen', 'startup'])(
+  '%s preserves a later keyboard choice after an in-place timeout',
+  async (recovery) => {
+    const { settings, calls, adb } = await replacement('in-place', 'install');
+    expect(calls).toEqual([]);
+    settings.set('default_input_method', LATER_IME);
+    await withDeviceAdb(adb, async () => {
+      if (recovery === 'startup') {
+        resetAndroidTestImeActivationCacheForTests();
+        await restoreOrphanedAndroidTestImeOnDaemonStartup({
+          stateDir: STATE_DIR,
+          listSerials: async () => [DEVICE.id],
+        });
+      } else {
+        if (recovery === 'reopen') {
+          activationHost();
+          expect(await activate()).toMatchObject({ previousIme: LATER_IME });
+        }
+        await close();
+      }
+    });
+    expect(settings.get('default_input_method')).toBe(LATER_IME);
   },
 );
