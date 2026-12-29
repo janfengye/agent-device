@@ -58,9 +58,6 @@ func run() throws {
   let requestedTimesMs = try parseTimes(try requiredOption(arguments, "--times"))
   let maxWidth = try parseMaxWidth(optionValue(arguments, "--max-width"))
 
-  guard !requestedTimesMs.isEmpty else {
-    throw RecordingScriptError.invalidArgs("--times must name at least one presentation time")
-  }
   try FileManager.default.createDirectory(at: outputDirectoryURL, withIntermediateDirectories: true)
 
   let asset = AVURLAsset(url: inputURL)
@@ -73,24 +70,75 @@ func run() throws {
   generator.requestedTimeToleranceBefore = .zero
   generator.requestedTimeToleranceAfter = .zero
 
+  // Distinct millisecond requests can round to the same tick. Decode it once and write
+  // a separate file for every original index, regardless of callback order.
+  let indices = Dictionary(grouping: requestedTimesMs.indices) { index in
+    CMTime(seconds: requestedTimesMs[index] / 1000, preferredTimescale: 600)
+  }
+  let batch = FrameBatch()
+  generator.generateCGImagesAsynchronously(forTimes: indices.keys.sorted().map(NSValue.init(time:))) {
+    requestedTime, image, actualTime, result, error in
+    batch.condition.lock()
+    defer { batch.condition.unlock() }
+    guard batch.failure == nil else { return }
+    do {
+      guard let matches = indices[requestedTime] else {
+        throw RecordingScriptError.exportFailed("Decoder returned an unexpected request time")
+      }
+      for index in matches {
+        try autoreleasepool {
+          try batch.record(
+            index: index, requestedTimeMs: requestedTimesMs[index], outputDirectoryURL: outputDirectoryURL,
+            image: image, actualTime: actualTime, result: result, error: error
+          )
+        }
+      }
+    } catch {
+      batch.failure = error
+    }
+    batch.condition.signal()
+  }
+
+  batch.condition.lock()
+  while batch.failure == nil && batch.frames.count + batch.skipped.count < requestedTimesMs.count {
+    batch.condition.wait()
+  }
+  batch.condition.unlock()
+  if let failure = batch.failure {
+    generator.cancelAllCGImageGeneration()
+    throw failure
+  }
+
+  let manifest = FrameManifest(
+    inputPath: inputURL.path,
+    durationMs: durationMs,
+    frames: batch.frames.sorted { $0.index < $1.index },
+    skipped: batch.skipped.sorted { $0.index < $1.index }
+  )
+  let encoder = JSONEncoder()
+  encoder.outputFormatting = [.sortedKeys]
+  FileHandle.standardOutput.write(try encoder.encode(manifest))
+}
+
+private final class FrameBatch {
+  let condition = NSCondition()
+  var failure: Error?
   var frames: [FrameManifest.Frame] = []
   var skipped: [FrameManifest.Skipped] = []
 
-  for (index, requestedTimeMs) in requestedTimesMs.enumerated() {
-    let requestedTime = CMTime(seconds: requestedTimeMs / 1000, preferredTimescale: 600)
-    var actualTime = CMTime.invalid
-    let cgImage: CGImage
-    do {
-      cgImage = try generator.copyCGImage(at: requestedTime, actualTime: &actualTime)
-    } catch {
+  func record(
+    index: Int, requestedTimeMs: Double, outputDirectoryURL: URL,
+    image: CGImage?, actualTime: CMTime, result: AVAssetImageGenerator.Result, error: Error?
+  ) throws {
+    guard result == .succeeded, let cgImage = image else {
       skipped.append(
         FrameManifest.Skipped(
           index: index,
           requestedTimeMs: requestedTimeMs,
-          reason: "\(error)"
+          reason: error.map { String(describing: $0) } ?? "Decoder returned no image"
         )
       )
-      continue
+      return
     }
 
     // A frame the decoder cannot place on the timeline is not a frame at 0 ms. Writing it would
@@ -104,7 +152,7 @@ func run() throws {
           reason: "Decoder returned no presentation time for this frame"
         )
       )
-      continue
+      return
     }
 
     let outputURL = outputDirectoryURL.appendingPathComponent(frameFileName(index: index))
@@ -124,23 +172,13 @@ func run() throws {
       FrameManifest.Frame(
         index: index,
         requestedTimeMs: requestedTimeMs,
-        actualTimeMs: timeIntervalMs(actualTime),
+        actualTimeMs: CMTimeGetSeconds(actualTime) * 1000,
         width: cgImage.width,
         height: cgImage.height,
         path: outputURL.path
       )
     )
   }
-
-  let manifest = FrameManifest(
-    inputPath: inputURL.path,
-    durationMs: durationMs,
-    frames: frames,
-    skipped: skipped
-  )
-  let encoder = JSONEncoder()
-  encoder.outputFormatting = [.sortedKeys]
-  FileHandle.standardOutput.write(try encoder.encode(manifest))
 }
 
 func requiredOption(_ arguments: [String], _ flag: String) throws -> String {
@@ -176,11 +214,6 @@ func parseMaxWidth(_ value: String?) throws -> Int {
     throw RecordingScriptError.invalidArgs("Invalid --max-width: \(value)")
   }
   return parsed
-}
-
-func timeIntervalMs(_ time: CMTime) -> Double {
-  guard CMTIME_IS_VALID(time), time.timescale != 0 else { return 0 }
-  return CMTimeGetSeconds(time) * 1000
 }
 
 func frameFileName(index: Int) -> String {

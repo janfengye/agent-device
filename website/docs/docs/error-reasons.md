@@ -29,6 +29,7 @@ When lease release cannot be confirmed, `error.details.releaseStatus` is `unknow
 | `alert-wait-timeout` | `alert wait` saw no actionable alert within its window. |
 | `alert_button_undecided` | The sheet's buttons name no single choice for the asked-for action. |
 | `alert_capture_undecided` | The capture is alert-shaped but resolves to no single alert. |
+| `alert-button-moving` | No two reads agreed on where the chosen alert button is, so nothing was pressed. |
 | `alert-window-expired` | A press went out but the confirm window never settled whether the alert is gone. |
 | `alert-label-unsupported` | `alert accept\|dismiss --label` reached a backend that cannot choose a button by label; only the iOS XCTest runner can. Nothing was pressed. |
 | `alert-wait-window-too-long` | `alert wait` was given a longer window than it can honour; the command refuses it before running and never shortens it. `details.maxWaitWindowMs` names the limit. |
@@ -856,6 +857,8 @@ These reasons can come from more than one command.
 | `simulator_set_destination_not_found` | xcodebuild found no simulator with this id in the requested simulator set. |
 | `device_developer_mode_disabled` | Developer Mode is off on the physical device, so it refuses the runner. |
 | `device_developer_disk_image_unavailable` | The physical device reports no developer disk image, and the runner build named no other cause. |
+| `runner_listener_port_in_use` | The runner's listener failed to bind its assigned port because that port was already in use. |
+| `runner_automation_mode_stalled` | Physical iPhone or iPad stalled while enabling UI Automation or initiating the testmanagerd control session. |
 | `build_failed_unclassified` | The runner did not start and no rule proves a cause; the hint gives the cache-recovery steps. |
 | `runner_process_exited` | The runner launcher exited before the runner accepted a connection. |
 | `runner_termination_failed` | The runner launcher could not stop its runner process. |
@@ -1530,6 +1533,7 @@ These reasons can come from more than one command.
 | --- | --- |
 | `text-entry-result-unusable` | The batch call for a text entry answered with something other than its one echoed entry. |
 | `text-entry-failed` | The backend ran the fill or type entry and the page refused it. |
+| `window-check-failed` | The window check ahead of pointer input failed, so none of that input was sent. |
 | `snapshot-refs-unmeasurable` | Every snapshot ref failed to measure, so the capture's refs belong to no live nodes. |
 | `batch-result-not-a-list` | The batch call answered with something that is not an entry list. |
 | `entry-count` | The batch answer has a different entry count than the commands that were sent. |
